@@ -1,0 +1,12 @@
+[package]
+name = "tetherdyn"
+version = "1.2.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Dynamics of winched tethers for underwater robots"
+repository = "https://github.com/IOES-Lab/TetherDyn"
+readme = "README.md"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]

@@ -1,0 +1,7 @@
+/build/
+/install/
+/target/
+/example
+/soft.csv
+/stiff.csv
+.DS_Store

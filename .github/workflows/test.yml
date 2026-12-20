@@ -1,0 +1,38 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  library:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the static library and example
+        run: |
+          cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_INSTALL_PREFIX="$PWD/install"
+          cmake --build build
+      - name: Run Rust and C tests
+        run: ctest --output-on-failure
+        working-directory: build
+      - name: Check the installed CMake target after relocation
+        run: |
+          cmake --install build
+          mv install "$RUNNER_TEMP/relocated"
+          mkdir client
+          cp examples/tetherdyn.c client/
+          cat >client/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.18)
+          project(Example C)
+          find_package(TetherDyn 1.2.0 EXACT CONFIG REQUIRED)
+          add_executable(vehicle tetherdyn.c)
+          target_link_libraries(vehicle PRIVATE TetherDyn::TetherDyn)
+          EOF
+          cmake -S client -B client/build -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/relocated"
+          cmake --build client/build
+          client/build/vehicle
