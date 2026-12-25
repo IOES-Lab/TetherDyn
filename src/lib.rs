@@ -103,6 +103,7 @@ pub struct System {
     tension: f64,
     stopped: Option<&'static str>,
     duration: f64,
+    transverse: f64,
 }
 fn label<const N: usize>(slot: &mut [u8; N], s: &str) {
     slot[..s.len()].copy_from_slice(s.as_bytes());
@@ -205,6 +206,30 @@ impl System {
         self.duration
     }
 
+    /// Replace constant `ea` by (strain, tension) points for a line of fixed length.
+    ///
+    /// The origin is implied and the last slope continues beyond the table. Strain and
+    /// tension must rise strictly. Set `initial_length` equal to `max_length`. A rejected
+    /// curve leaves the line unchanged.
+    pub fn set_tension_curve(&mut self, points: &[(f64, f64)]) -> bool {
+        if self.config.initial_length != self.config.max_length {
+            return false;
+        }
+        if let Some(curve) = cable::Curve::new(points) {
+            self.cable.curve = Some(curve);
+            return true;
+        }
+        false
+    }
+
+    /// Largest transverse step number sqrt(T/m) dt / span in the most recent call.
+    ///
+    /// Above 1/sqrt(3) taut spans zigzag without any trip and loads are biased.
+    /// Reduce `substep` or increase `spacing` to stay below that limit.
+    pub fn transverse_number(&self) -> f64 {
+        self.transverse
+    }
+
     /// Copy world-space triangle triples. A rejected mesh leaves the previous mesh intact.
     pub fn set_mesh(&mut self, vertices: &[V]) -> bool {
         if let Some(mesh) = mesh::Mesh::new(vertices) {
@@ -271,6 +296,7 @@ impl System {
             tension: 0.,
             stopped: None,
             duration: 0.,
+            transverse: 0.,
         })
     }
 
@@ -281,6 +307,7 @@ impl System {
         out: &mut Output,
     ) -> Result<(), &'static str> {
         self.duration = 0.;
+        self.transverse = 0.;
         if let Some(reason) = self.stopped {
             return Err(reason);
         }
@@ -337,6 +364,7 @@ impl System {
                 .cable
                 .advance(c, input.flow, end, self.winch.length(), posts, dt);
             out.length = self.winch.length();
+            self.transverse = self.transverse.max(self.cable.transverse_number(dt));
             if !load.anchor.is_finite()
                 || !load.peak.is_finite()
                 || !load.strain.is_finite()
@@ -424,6 +452,41 @@ pub extern "C" fn tether_create(config: Config, initial: Input) -> *mut System {
 #[no_mangle]
 pub extern "C" fn tether_set_water_level(system: &mut System, z: f64) -> bool {
     system.set_water_level(z)
+}
+
+/// Largest transverse step number in the last call. Keep it below 1/sqrt(3).
+#[no_mangle]
+pub extern "C" fn tether_transverse_number(system: &System) -> f64 {
+    system.transverse_number()
+}
+
+/// Replace constant axial stiffness by strain and tension points. Invalid curves
+/// leave the line unchanged.
+///
+/// # Safety
+/// `strain` and `tension` must be null or point to `count` readable values each.
+#[no_mangle]
+pub unsafe extern "C" fn tether_set_tension_curve(
+    system: &mut System,
+    strain: *const f64,
+    tension: *const f64,
+    count: usize,
+) -> bool {
+    if strain.is_null() || tension.is_null() {
+        return false;
+    }
+    let (strain, tension) = unsafe {
+        (
+            std::slice::from_raw_parts(strain, count),
+            std::slice::from_raw_parts(tension, count),
+        )
+    };
+    let points: Vec<_> = strain
+        .iter()
+        .copied()
+        .zip(tension.iter().copied())
+        .collect();
+    system.set_tension_curve(&points)
 }
 
 /// Duration of the last load average in seconds. Zero means no valid average.
@@ -600,5 +663,149 @@ mod tests {
         assert!(tether_twist_status(3., 5., 0.6).warning);
         assert!(!tether_twist_status(3., 6., 0.6).warning);
         assert_eq!(tether_twist_status(6., 5., 0.6).ratio, 1.2);
+    }
+
+    // Neutrally buoyant, taut and without drag, so tension follows the material law alone.
+    fn mooring(spacing: f64, substep: f64) -> Config {
+        Config {
+            initial_length: 10.,
+            max_length: 10.,
+            payout_on: 1e12,
+            spacing,
+            substep,
+            mass_per_m: 1.,
+            displaced_area: 1. / 1025.,
+            cd_normal: 0.,
+            cd_tangent: 0.,
+            added_mass: 0.,
+            ea: 1e5,
+            end_stiffness: 1e15,
+            end_damping: 0.,
+            ei: 0.,
+            gj: 0.,
+            max_tension: 1e9,
+            iterations: 10,
+            ..Config::default()
+        }
+    }
+
+    fn pull(system: &mut System, strain: f64, steps: usize) -> super::Output {
+        let mut input = Input {
+            end: [10., 0., 0.],
+            dt: 0.001,
+            ..initial()
+        };
+        let mut out = super::Output::default();
+        for i in 1..=steps {
+            input.end[0] = 10. * (1. + strain * (2. * i as f64 / steps as f64).min(1.));
+            out = system.advance(&input, &[]).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn a_straight_curve_matches_constant_stiffness() {
+        let start = Input {
+            end: [10., 0., 0.],
+            ..initial()
+        };
+        for end_stiffness in [5000., 1e15] {
+            let mut c = mooring(1., 0.001);
+            c.end_stiffness = end_stiffness;
+            let mut linear = System::create(c, &start).unwrap();
+            // The curve replaces ea, so a different value must not matter.
+            let mut c = mooring(1., 0.001);
+            c.end_stiffness = end_stiffness;
+            c.ea = 3e4;
+            let mut curved = System::create(c, &start).unwrap();
+            assert!(curved.set_tension_curve(&[(0.01, 1000.), (0.02, 2000.)]));
+            let a = pull(&mut linear, 0.015, 2000);
+            let b = pull(&mut curved, 0.015, 2000);
+            for (a, b) in [(a.force[0], b.force[0]), (a.strain, b.strain)] {
+                assert!((a - b).abs() < 1e-6 * a.abs(), "{end_stiffness} {a} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stiffening_curve_gives_the_tabulated_static_tension() {
+        let start = Input {
+            end: [10., 0., 0.],
+            ..initial()
+        };
+        for (strain, expected) in [(0.005, 50.), (0.015, 300.), (0.025, 900.), (0.04, 2100.)] {
+            let mut system = System::create(mooring(1., 0.001), &start).unwrap();
+            assert!(system.set_tension_curve(&[(0.01, 100.), (0.02, 500.), (0.03, 1300.)]));
+            // The pull excites axial waves. Average whole periods after the ramp.
+            pull(&mut system, strain, 4000);
+            let input = Input {
+                end: [10. * (1. + strain), 0., 0.],
+                dt: 0.001,
+                ..initial()
+            };
+            let mut mean = 0.;
+            for _ in 0..20000 {
+                mean -= system.advance(&input, &[]).unwrap().force[0] / 20000.;
+            }
+            assert!(
+                (mean - expected).abs() < 0.005 * expected,
+                "{strain} {mean} {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn reject_undefined_tension_curves() {
+        let start = Input {
+            end: [10., 0., 0.],
+            ..initial()
+        };
+        let mut system = System::create(mooring(1., 0.001), &start).unwrap();
+        for points in [
+            &[][..],
+            &[(0., 1.)],
+            &[(0.1, 0.)],
+            &[(0.1, 5.), (0.1, 6.)],
+            &[(0.1, 5.), (0.2, 4.)],
+            &[(f64::NAN, 1.)],
+        ] {
+            assert!(!system.set_tension_curve(points));
+        }
+        let null = std::ptr::null();
+        assert!(!unsafe { super::tether_set_tension_curve(&mut system, null, null, 1) });
+        let mut free = mooring(1., 0.001);
+        free.max_length = 20.;
+        assert!(!System::create(free, &start)
+            .unwrap()
+            .set_tension_curve(&[(0.1, 1.)]));
+    }
+
+    #[test]
+    fn transverse_number_separates_smooth_from_alternating_motion() {
+        for (dt, stable) in [(0.004, true), (0.02, false)] {
+            // T = 1000 N, m = 1 kg/m and 1 m spans give 31.6 dt.
+            let mut c = mooring(1., dt);
+            c.mass_per_m = 1.01;
+            let start = Input {
+                end: [10., 0., 0.],
+                ..initial()
+            };
+            let mut system = System::create(c, &start).unwrap();
+            let input = Input {
+                end: [10.1, 0., 0.],
+                dt,
+                ..initial()
+            };
+            for _ in 0..(40. / dt) as usize {
+                system.advance(&input, &[]).unwrap();
+            }
+            let number = system.transverse_number();
+            assert_eq!(number < 1. / 3f64.sqrt(), stable, "{number}");
+            let x = system.nodes();
+            let bend = (1..10)
+                .map(|i| (x[i + 1][2] - 2. * x[i][2] + x[i - 1][2]).abs())
+                .fold(0., f64::max);
+            assert_eq!(bend < 1e-3, stable, "{number} {bend}");
+        }
     }
 }

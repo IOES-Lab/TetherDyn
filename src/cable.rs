@@ -34,6 +34,50 @@ struct Edge {
     diagonal: f64,
     next: f64,
     rhs: f64,
+    tension: f64,
+}
+
+/// Piecewise linear tension over strain, starting at the origin and
+/// extended with the last slope. Tension must rise strictly with strain.
+pub struct Curve(Vec<(f64, f64)>);
+
+impl Curve {
+    pub fn new(points: &[(f64, f64)]) -> Option<Self> {
+        let mut last = (0., 0.);
+        for &(strain, tension) in points {
+            if !(strain.is_finite() && tension.is_finite() && strain > last.0 && tension > last.1) {
+                return None;
+            }
+            last = (strain, tension);
+        }
+        (!points.is_empty()).then(|| Self([&[(0., 0.)], points].concat()))
+    }
+
+    // Tangent of strain over tension: value at zero tension and slope.
+    fn tangent(&self, tension: f64) -> (f64, f64) {
+        let points = &self.0;
+        let i = points[1..points.len() - 1]
+            .iter()
+            .take_while(|p| p.1 < tension)
+            .count();
+        let (a, b) = (points[i], points[i + 1]);
+        let slope = (b.0 - a.0) / (b.1 - a.1);
+        (a.0 - slope * a.1, slope)
+    }
+
+    // Strain of a span in series with a linear fitting, from their joint extension.
+    fn strain(&self, extension: f64, rest: f64, fitting: f64) -> f64 {
+        let mut strain = 0.;
+        for (_, end) in &self.0[1..] {
+            let (offset, slope) = self.tangent(*end);
+            let tension = (extension - rest * offset) / (rest * slope + fitting);
+            strain = offset + slope * tension;
+            if tension <= *end {
+                break;
+            }
+        }
+        strain
+    }
 }
 
 #[derive(Default)]
@@ -64,6 +108,7 @@ pub struct Cable {
     weights: Vec<f64>,
     length: f64,
     pub water_level: Option<f64>,
+    pub curve: Option<Curve>,
 }
 
 impl Cylinder {
@@ -187,6 +232,7 @@ impl Cable {
         };
         Ok(Self {
             water_level: None,
+            curve: None,
             mesh: None,
             hull: None,
             x,
@@ -198,13 +244,21 @@ impl Cable {
         })
     }
 
+    // The last span shares its extension with the compliant fitting.
+    fn terminal_strain(&self, extension: f64, rest: f64, c: &Config) -> f64 {
+        match &self.curve {
+            Some(curve) => curve.strain(extension, rest, 1. / c.end_stiffness),
+            None => extension / (rest + c.ea / c.end_stiffness),
+        }
+    }
+
     fn split(&mut self, i: usize, f: f64, c: &Config) {
-        let rest = self.edges[i].rest;
+        let Edge { rest, tension, .. } = self.edges[i];
         let length = mag(sub(self.x[i + 1], self.x[i]));
         // Leave the extension of the compliant fitting at the ROV. Splitting
         // that extension equally would preload the new, much stiffer span.
         let position = if i + 1 == self.edges.len() && length > rest {
-            let strain = (length - rest) / (rest + c.ea / c.end_stiffness);
+            let strain = self.terminal_strain(length - rest, rest, c);
             f * rest * (1. + strain) / length
         } else {
             f
@@ -218,6 +272,7 @@ impl Cable {
             i + 1,
             Edge {
                 rest: rest * (1. - f),
+                tension,
                 ..Edge::default()
             },
         );
@@ -364,7 +419,7 @@ impl Cable {
 
     // Compliant tension constraints. The shared node of neighboring edges
     // gives a tridiagonal system. Slack spans can buckle in contact mode.
-    fn stretch(&mut self, dt: f64, c: &Config, paid: f64) {
+    fn stretch(&mut self, dt: f64, c: &Config, paid: f64, first: bool) {
         let n = self.edges.len();
         let mut last = Edge::default();
         for (i, e) in self.edges.iter_mut().enumerate() {
@@ -373,7 +428,20 @@ impl Cable {
             // The strain relief remains compliant even at the minimum payout.
             // Series compliance and implicit Kelvin-Voigt damping on the last span.
             let terminal = i + 1 == n;
-            let compliance = e.rest / c.ea + if terminal { 1. / c.end_stiffness } else { 0. };
+            // Linearize a curve at the last known tension. The offset is zero for constant EA.
+            let (offset, axial) = match &self.curve {
+                Some(curve) => {
+                    let tension = if first {
+                        e.tension
+                    } else {
+                        e.lambda / (dt * dt)
+                    };
+                    let (strain, slope) = curve.tangent(tension);
+                    (e.rest * strain, e.rest * slope)
+                }
+                None => (0., e.rest / c.ea),
+            };
+            let compliance = axial + if terminal { 1. / c.end_stiffness } else { 0. };
             let ratio = if terminal {
                 c.end_damping / c.end_stiffness / dt
             } else {
@@ -390,7 +458,7 @@ impl Cable {
             } else {
                 0.
             };
-            e.rhs = (extension + ratio * change) / (1. + ratio) - alpha * e.lambda;
+            e.rhs = (extension - offset + ratio * change) / (1. + ratio) - alpha * e.lambda;
             e.next = 0.;
             if !c.resolve_self_contact && extension < 0. && e.lambda == 0. {
                 e.rhs = 0.;
@@ -548,6 +616,21 @@ impl Cable {
         true
     }
 
+    // Largest wave speed times step over span for transverse motion at the
+    // last step. Tension directions are explicit, so motion alternates
+    // between neighboring nodes when this exceeds 1/sqrt(3).
+    pub fn transverse_number(&self, dt: f64) -> f64 {
+        (1..self.edges.len())
+            .map(|i| {
+                let (a, b) = (&self.edges[i - 1], &self.edges[i]);
+                // A crossing found before prediction leaves no weights for new nodes.
+                let weight = self.weights.get(i).copied().unwrap_or(0.);
+                a.tension.max(b.tension) * dt * dt * weight / a.rest.min(b.rest)
+            })
+            .fold(0., f64::max)
+            .sqrt()
+    }
+
     pub fn advance(
         &mut self,
         c: &Config,
@@ -585,8 +668,8 @@ impl Cable {
             ..Load::default()
         };
         let mut pairs = Vec::new();
-        for _ in 0..c.iterations {
-            self.stretch(dt, c, paid);
+        for iteration in 0..c.iterations {
+            self.stretch(dt, c, paid, iteration == 0);
             for post in posts {
                 self.contact(c, post);
             }
@@ -611,13 +694,14 @@ impl Cable {
         for i in 0..n {
             let e = self.edges[i];
             let force = e.lambda / (dt * dt);
+            self.edges[i].tension = force;
             let ds = mag(sub(self.x[i + 1], self.x[i]));
-            let unloaded = if i + 1 == n {
-                e.rest + c.ea / c.end_stiffness
+            let strain = if i + 1 == n {
+                self.terminal_strain(ds - e.rest, e.rest, c)
             } else {
-                e.rest
+                (ds - e.rest) / e.rest
             };
-            out.strain = out.strain.max((ds - e.rest) / unloaded);
+            out.strain = out.strain.max(strain);
             out.peak = out.peak.max(force);
             if i == 0 {
                 out.anchor = force.max(0.);
@@ -913,6 +997,19 @@ mod tests {
         line.split(0, 0.5, &c);
         let strain = (line.x[1][0] - line.edges[0].rest) / line.edges[0].rest;
         assert!((strain * c.ea - tension).abs() < 1e-8);
+    }
+
+    #[test]
+    fn splitting_a_terminal_span_follows_the_tension_curve() {
+        let c = config();
+        // On the second segment 25 N gives a strain of 0.00015.
+        let tension = 25.;
+        let extension = 0.00015 + tension / c.end_stiffness;
+        let mut line = Cable::new(&c, [1. + extension, 0., 0.]).unwrap();
+        line.curve = Curve::new(&[(0.0001, 10.), (0.0002, 40.), (0.0003, 90.)]);
+        line.split(0, 0.5, &c);
+        let strain = (line.x[1][0] - line.edges[0].rest) / line.edges[0].rest;
+        assert!((strain - 0.00015).abs() < 1e-12);
     }
 
     #[test]
