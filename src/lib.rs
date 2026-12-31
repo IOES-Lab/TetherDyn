@@ -335,7 +335,16 @@ impl System {
             let end = add(start, scale(sub(input.end, start), j as f64 / steps as f64));
             let load = self
                 .cable
-                .advance(c, input.flow, end, self.winch.length(), posts, dt);
+                .try_advance(c, input.flow, end, self.winch.length(), posts, dt)
+                .map_err(|failure| {
+                    // A rejected substep invalidates the whole call.
+                    *out = Output::default();
+                    if failure.is_nonfinite() {
+                        "nonfinite"
+                    } else {
+                        "solver_error"
+                    }
+                })?;
             out.length = self.winch.length();
             if !load.anchor.is_finite()
                 || !load.peak.is_finite()
