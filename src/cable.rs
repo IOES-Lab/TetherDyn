@@ -43,19 +43,17 @@ pub struct Curve(Vec<(f64, f64)>);
 
 impl Curve {
     pub fn new(points: &[(f64, f64)]) -> Option<Self> {
-        let mut prev = (0., 0.);
+        let mut previous_slope = 0.;
         let mut last = (0., 0.);
         for &(strain, tension) in points {
             if !(strain.is_finite() && tension.is_finite() && strain > last.0 && tension > last.1) {
                 return None;
             }
-            // A convex curve lies below each chord. Allow for rounding on straight runs.
-            let fraction = (last.0 - prev.0) / (strain - prev.0);
-            let chord = prev.1 + fraction * (tension - prev.1);
-            if last.1 - chord > 4. * f64::EPSILON * last.1 {
+            let slope = (tension - last.1) / (strain - last.0);
+            if !slope.is_finite() || slope < previous_slope * (1. - 1e-9) {
                 return None;
             }
-            prev = last;
+            previous_slope = slope;
             last = (strain, tension);
         }
         (!points.is_empty()).then(|| Self([&[(0., 0.)], points].concat()))
