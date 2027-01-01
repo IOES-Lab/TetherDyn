@@ -167,9 +167,15 @@ checks the change in tension along the line and can make up to one extra
 pass per span plus 64 more passes. A long, slack line can take much longer
 to solve when it first tightens.
 
+When combined with the tension curve API, the solver also checks the
+strain error at the updated tension. It multiplies that error by the slope
+of the last segment because the remaining strain can cross another knot.
+The larger of this error in newtons and the tension change determines
+convergence and the margin check below.
+
 If the last allowed pass still fails the convergence check and the peak
 is below `max_tension`, the solver compares the remaining margin with the
-largest tension change times the span count. If that product exceeds the
+largest error in newtons times the span count. If that product exceeds the
 margin, the step returns `solver_error` with zero duration. Otherwise the
 solver uses the last estimate, which can differ from the converged peak.
 
