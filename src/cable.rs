@@ -363,6 +363,13 @@ impl Cable {
         tip_force
     }
 
+    fn end_damping(c: &Config, dt: f64, paid: f64, previous: &[V], len: f64) -> (f64, f64) {
+        let n = previous.len() - 1;
+        let change = len - mag(sub(previous[n], previous[n - 1])) - if n == 1 { paid } else { 0. };
+        let ratio = c.end_damping / c.end_stiffness / dt;
+        (ratio, ratio * change)
+    }
+
     // Compliant tension constraints. The shared node of neighboring edges
     // gives a tridiagonal system. Slack spans can buckle in contact mode.
     fn stretch(&mut self, dt: f64, c: &Config, paid: f64) -> (f64, f64) {
@@ -375,23 +382,17 @@ impl Cable {
             // Series compliance and implicit Kelvin-Voigt damping on the last span.
             let terminal = i + 1 == n;
             let compliance = e.rest / c.ea + if terminal { 1. / c.end_stiffness } else { 0. };
-            let ratio = if terminal {
-                c.end_damping / c.end_stiffness / dt
+            let (ratio, damping) = if terminal {
+                Self::end_damping(c, dt, paid, &self.previous, len)
             } else {
-                0.
+                (0., 0.)
             };
             let alpha = compliance / (dt * dt * (1. + ratio));
             let w = self.weights[i];
             e.direction = unit(d);
             let extension = len - e.rest;
             e.diagonal = w + self.weights[i + 1] + alpha;
-            let change = if terminal {
-                len - mag(sub(self.previous[i + 1], self.previous[i]))
-                    - if i == 0 { paid } else { 0. }
-            } else {
-                0.
-            };
-            e.rhs = (extension + ratio * change) / (1. + ratio) - alpha * e.lambda;
+            e.rhs = (extension + damping) / (1. + ratio) - alpha * e.lambda;
             e.next = 0.;
             if !c.resolve_self_contact && extension < 0. && e.lambda == 0. {
                 e.rhs = 0.;
@@ -426,6 +427,26 @@ impl Cable {
             self.x[i + 1] = sub(self.x[i + 1], scale(e.direction, dl * self.weights[i + 1]));
         }
         (peak / (dt * dt), delta / (dt * dt))
+    }
+
+    fn stretched_slack(&self, c: &Config, dt: f64, paid: f64, tolerance: f64) -> bool {
+        let n = self.edges.len();
+        self.edges.iter().enumerate().any(|(i, e)| {
+            if e.lambda != 0. {
+                return false;
+            }
+            let axial = e.rest / c.ea;
+            let len = mag(sub(self.x[i + 1], self.x[i]));
+            if len <= e.rest {
+                return false;
+            }
+            let (end, damping) = if i + 1 == n {
+                (1. / c.end_stiffness, Self::end_damping(c, dt, paid, &self.previous, len).1)
+            } else {
+                (0., 0.)
+            };
+            (len - e.rest + damping) / (axial + end) > tolerance
+        })
     }
 
     fn project(&mut self, c: &Config, i: usize, f: f64, r: V, depth: f64) {
@@ -595,6 +616,13 @@ impl Cable {
         let maximum = minimum + n + 64;
         for iteration in 0..maximum {
             let (peak, delta) = self.stretch(dt, c, paid);
+            let tolerance = 1e-8 + 1e-6 * peak;
+            // A neighboring correction can stretch a span skipped by this pass.
+            let retry = iteration + 1 >= minimum
+                && iteration + 1 < maximum
+                && delta <= tolerance
+                && !c.resolve_self_contact
+                && self.stretched_slack(c, dt, paid, tolerance);
             for post in posts {
                 self.contact(c, post);
             }
@@ -617,7 +645,7 @@ impl Cable {
             if iteration + 1 < minimum {
                 continue;
             }
-            if delta <= 1e-8 + 1e-6 * peak {
+            if delta <= tolerance && !retry {
                 break;
             }
             if iteration + 1 == maximum

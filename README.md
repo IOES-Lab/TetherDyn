@@ -173,6 +173,15 @@ of the last segment because the remaining strain can cross another knot.
 The larger of this error in newtons and the tension change determines
 convergence and the margin check below.
 
+Unless self-contact resolution is enabled, the solver checks for spans
+that still carry zero tension after a neighboring span stretches them.
+Before applying contact corrections, it estimates the load from each
+such span’s extension and compliance at zero tension. On the last span
+it includes the fitting compliance and damping. The damping term
+accounts for line paid out when the line has only one span.
+If the result exceeds the tension tolerance, the solver makes another
+pass when one remains. This check alone cannot trigger `solver_error`.
+
 If the last allowed pass still fails the convergence check and the peak
 is below `max_tension`, the solver compares the remaining margin with the
 largest error in newtons times the span count. If that product exceeds the
