@@ -35,6 +35,7 @@ struct Edge {
     next: f64,
     rhs: f64,
     tension: f64,
+    segment: usize,
 }
 
 /// Piecewise linear tension over strain, starting at the origin and
@@ -62,23 +63,37 @@ impl Curve {
         (previous_slope / first_slope <= 1000.).then(|| Self([&[(0., 0.)], points].concat()))
     }
 
+    fn segment(&self, tension: f64) -> usize {
+        self.0[1..self.0.len() - 1].partition_point(|p| p.1 < tension)
+    }
+
     // Tangent of strain over tension: value at zero tension and slope.
-    fn tangent(&self, tension: f64) -> (f64, f64) {
-        let points = &self.0;
-        let i = points[1..points.len() - 1]
-            .iter()
-            .take_while(|p| p.1 < tension)
-            .count();
-        let (a, b) = (points[i], points[i + 1]);
+    fn tangent(&self, i: usize) -> (f64, f64) {
+        let (a, b) = (self.0[i], self.0[i + 1]);
         let slope = (b.0 - a.0) / (b.1 - a.1);
         (a.0 - slope * a.1, slope)
+    }
+
+    fn residual(&self, used: usize, tension: f64) -> f64 {
+        let actual = self.segment(tension);
+        if used == actual {
+            return 0.;
+        }
+        // Measure from the facing endpoints so adjacent tangents agree exactly at their knot.
+        let a = self.0[used + usize::from(used < actual)];
+        let b = self.0[actual + usize::from(actual < used)];
+        let old = self.tangent(used).1;
+        let new = self.tangent(actual).1;
+        let gap = (a.0 - b.0) + (tension - a.1) * old - (tension - b.1) * new;
+        // The remaining strain can cross another knot into a stiffer segment.
+        gap.abs() / self.tangent(self.0.len() - 2).1
     }
 
     // Strain of a span in series with a linear fitting, from their joint extension.
     fn strain(&self, extension: f64, rest: f64, fitting: f64) -> f64 {
         let mut strain = 0.;
-        for (_, end) in &self.0[1..] {
-            let (offset, slope) = self.tangent(*end);
+        for (i, (_, end)) in self.0[1..].iter().enumerate() {
+            let (offset, slope) = self.tangent(i);
             let tension = (extension - rest * offset) / (rest * slope + fitting);
             strain = offset + slope * tension;
             if tension <= *end {
@@ -93,6 +108,7 @@ impl Curve {
 pub struct Load {
     pub force: V,
     pub crossing: bool,
+    pub iteration_limit: bool,
     pub anchor: f64,
     pub peak: f64,
     pub strain: f64,
@@ -426,9 +442,16 @@ impl Cable {
         tip_force
     }
 
+    fn end_damping(c: &Config, dt: f64, paid: f64, previous: &[V], len: f64) -> (f64, f64) {
+        let n = previous.len() - 1;
+        let change = len - mag(sub(previous[n], previous[n - 1])) - if n == 1 { paid } else { 0. };
+        let ratio = c.end_damping / c.end_stiffness / dt;
+        (ratio, ratio * change)
+    }
+
     // Compliant tension constraints. The shared node of neighboring edges
     // gives a tridiagonal system. Slack spans can buckle in contact mode.
-    fn stretch(&mut self, dt: f64, c: &Config, paid: f64, first: bool) {
+    fn stretch(&mut self, dt: f64, c: &Config, paid: f64, first: bool) -> (f64, f64) {
         let n = self.edges.len();
         let mut last = Edge::default();
         for (i, e) in self.edges.iter_mut().enumerate() {
@@ -445,29 +468,24 @@ impl Cable {
                     } else {
                         e.lambda / (dt * dt)
                     };
-                    let (strain, slope) = curve.tangent(tension);
+                    e.segment = curve.segment(tension);
+                    let (strain, slope) = curve.tangent(e.segment);
                     (e.rest * strain, e.rest * slope)
                 }
                 None => (0., e.rest / c.ea),
             };
             let compliance = axial + if terminal { 1. / c.end_stiffness } else { 0. };
-            let ratio = if terminal {
-                c.end_damping / c.end_stiffness / dt
+            let (ratio, damping) = if terminal {
+                Self::end_damping(c, dt, paid, &self.previous, len)
             } else {
-                0.
+                (0., 0.)
             };
             let alpha = compliance / (dt * dt * (1. + ratio));
             let w = self.weights[i];
             e.direction = unit(d);
             let extension = len - e.rest;
             e.diagonal = w + self.weights[i + 1] + alpha;
-            let change = if terminal {
-                len - mag(sub(self.previous[i + 1], self.previous[i]))
-                    - if i == 0 { paid } else { 0. }
-            } else {
-                0.
-            };
-            e.rhs = (extension - offset + ratio * change) / (1. + ratio) - alpha * e.lambda;
+            e.rhs = (extension - offset + damping) / (1. + ratio) - alpha * e.lambda;
             e.next = 0.;
             if !c.resolve_self_contact && extension < 0. && e.lambda == 0. {
                 e.rhs = 0.;
@@ -482,6 +500,9 @@ impl Cable {
             }
             last = *e;
         }
+        let mut peak = 0.0_f64;
+        let mut delta = 0.0_f64;
+        let mut residual = 0.0_f64;
         let mut correction = 0.;
         for (i, e) in self.edges.iter_mut().enumerate().rev() {
             let inc = (e.rhs - correction) / e.diagonal;
@@ -494,9 +515,38 @@ impl Cable {
             };
             correction = e.next * dl;
             e.lambda += dl;
+            peak = peak.max(e.lambda);
+            delta = delta.max(dl.abs());
+            if let Some(curve) = &self.curve {
+                residual = residual.max(curve.residual(e.segment, e.lambda / (dt * dt)));
+            }
             self.x[i] = add(self.x[i], scale(e.direction, dl * self.weights[i]));
             self.x[i + 1] = sub(self.x[i + 1], scale(e.direction, dl * self.weights[i + 1]));
         }
+        (peak / (dt * dt), (delta / (dt * dt)).max(residual))
+    }
+
+    fn stretched_slack(&self, c: &Config, dt: f64, paid: f64, tolerance: f64) -> bool {
+        let n = self.edges.len();
+        self.edges.iter().enumerate().any(|(i, e)| {
+            if e.lambda != 0. {
+                return false;
+            }
+            let axial = match &self.curve {
+                Some(curve) => e.rest * curve.tangent(0).1,
+                None => e.rest / c.ea,
+            };
+            let len = mag(sub(self.x[i + 1], self.x[i]));
+            if len <= e.rest {
+                return false;
+            }
+            let (end, damping) = if i + 1 == n {
+                (1. / c.end_stiffness, Self::end_damping(c, dt, paid, &self.previous, len).1)
+            } else {
+                (0., 0.)
+            };
+            (len - e.rest + damping) / (axial + end) > tolerance
+        })
     }
 
     fn project(&mut self, c: &Config, i: usize, f: f64, r: V, depth: f64) {
@@ -675,8 +725,17 @@ impl Cable {
             ..Load::default()
         };
         let mut pairs = Vec::new();
-        for iteration in 0..c.iterations {
-            self.stretch(dt, c, paid, iteration == 0);
+        let minimum = c.iterations as usize;
+        let maximum = minimum + n + 64;
+        for iteration in 0..maximum {
+            let (peak, delta) = self.stretch(dt, c, paid, iteration == 0);
+            let tolerance = 1e-8 + 1e-6 * peak;
+            // A neighboring correction can stretch a span skipped by this pass.
+            let retry = iteration + 1 >= minimum
+                && iteration + 1 < maximum
+                && delta <= tolerance
+                && !c.resolve_self_contact
+                && self.stretched_slack(c, dt, paid, tolerance);
             for post in posts {
                 self.contact(c, post);
             }
@@ -695,6 +754,25 @@ impl Cable {
             }
             if !self.mesh_contact(c) {
                 return crossing();
+            }
+            if iteration + 1 < minimum {
+                continue;
+            }
+            if delta <= tolerance && !retry {
+                // A steep tangent can clip a small positive load to zero on unloading.
+                // Recheck it on the segment through the origin.
+                let clipped = self.curve.is_some()
+                    && self.edges.iter().any(|e| e.segment != 0 && e.lambda == 0.);
+                if !clipped {
+                    break;
+                }
+            }
+            if iteration + 1 == maximum
+                && peak < c.max_tension
+                && n as f64 * delta > c.max_tension - peak
+            {
+                out.iteration_limit = true;
+                return out;
             }
         }
         self.hull_contact(end, dt, &mut out, true);

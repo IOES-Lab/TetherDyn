@@ -30,7 +30,7 @@ configure_package_config_file(cmake/TetherDynConfig.cmake.in
   PATH_VARS CMAKE_INSTALL_LIBDIR CMAKE_INSTALL_INCLUDEDIR)
 write_basic_package_version_file(
   "${CMAKE_CURRENT_BINARY_DIR}/TetherDynConfigVersion.cmake"
-  VERSION 1.2.0 COMPATIBILITY ExactVersion)
+  VERSION 1.3.0 COMPATIBILITY ExactVersion)
 install(FILES
   "${CMAKE_CURRENT_BINARY_DIR}/TetherDynConfig.cmake"
   "${CMAKE_CURRENT_BINARY_DIR}/TetherDynConfigVersion.cmake"
