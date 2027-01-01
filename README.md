@@ -108,7 +108,7 @@ cc -std=c11 -Iinstall/include examples/tetherdyn.c -Linstall/lib -ltetherdyn -lm
 For a CMake project with an executable target named `vehicle`, add
 
 ```cmake
-find_package(TetherDyn 1.2.0 EXACT CONFIG REQUIRED)
+find_package(TetherDyn 1.3.0 EXACT CONFIG REQUIRED)
 target_link_libraries(vehicle PRIVATE TetherDyn::TetherDyn)
 ```
 
