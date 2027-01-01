@@ -43,20 +43,23 @@ pub struct Curve(Vec<(f64, f64)>);
 
 impl Curve {
     pub fn new(points: &[(f64, f64)]) -> Option<Self> {
+        let &(first_strain, first_tension) = points.first()?;
         let mut previous_slope = 0.;
         let mut last = (0., 0.);
         for &(strain, tension) in points {
-            if !(strain.is_finite() && tension.is_finite() && strain > last.0 && tension > last.1) {
+            let width = strain - last.0;
+            if width < 1e-6 {
                 return None;
             }
-            let slope = (tension - last.1) / (strain - last.0);
-            if !slope.is_finite() || slope < previous_slope * (1. - 1e-9) {
+            let slope = (tension - last.1) / width;
+            if !(1.0..=1e12).contains(&slope) || slope < previous_slope * (1. - 1e-9) {
                 return None;
             }
             previous_slope = slope;
             last = (strain, tension);
         }
-        (!points.is_empty()).then(|| Self([&[(0., 0.)], points].concat()))
+        let first_slope = first_tension / first_strain;
+        (previous_slope / first_slope <= 1000.).then(|| Self([&[(0., 0.)], points].concat()))
     }
 
     // Tangent of strain over tension: value at zero tension and slope.

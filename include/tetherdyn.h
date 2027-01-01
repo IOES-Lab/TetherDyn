@@ -74,8 +74,9 @@ typedef double TetherQuat[4];
   bool tether_set_water_level(TetherCable * cable, double z);
 
   // Replace constant ea by count (strain, tension) points for a line of fixed length.
-  // Both arrays must rise strictly. Starting at the implied origin, slopes must
-  // be finite and nondecreasing within a relative 1e-9 for rounding.
+  // Both arrays must rise strictly. From the implied origin, strain increments
+  // must be >= 1e-6 and slopes must be in [1, 1e12] N. Last/first slope <= 1000.
+  // In double precision each slope must be >= (1 - 1e-9) times the previous slope.
   // The last slope continues past the table.
   // Set initial_length equal to max_length. Keep retrieve false to maintain fixed length.
   // Returns false and changes nothing if invalid.

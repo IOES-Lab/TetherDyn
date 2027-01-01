@@ -209,8 +209,10 @@ impl System {
     /// Replace constant `ea` by (strain, tension) points for a line of fixed length.
     ///
     /// The origin is implied and the last slope continues beyond the table. Strain and
-    /// tension must rise strictly. Starting at the origin, slopes must be finite
-    /// and nondecreasing within a relative 1e-9 for rounding.
+    /// tension must rise strictly. From the origin, strain increments must be at
+    /// least 1e-6 and slopes must be in `[1, 1e12]` N. The ratio of last to first
+    /// slope must not exceed 1000. In double precision each slope must be at
+    /// least (1 − 1e-9) times the previous slope.
     /// Set `initial_length` equal to `max_length`.
     /// A rejected curve leaves the line unchanged.
     pub fn set_tension_curve(&mut self, points: &[(f64, f64)]) -> bool {
