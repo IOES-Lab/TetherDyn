@@ -174,9 +174,11 @@ margin, the step returns `solver_error` with zero duration. Otherwise the
 solver uses the last estimate, which can differ from the converged peak.
 
 After `solver_error`, discard the loads, reduce `substep` and recreate the
-line. On valid steps, check that `transverse_number` stays below `1/sqrt(3)`.
-To check peak tension, halve `substep` and repeat the same motion until the
-peak changes little. Check sensitivity to `spacing` near a tension limit.
+line. Above `1/sqrt(3)`, `transverse_number` indicates that the time step
+is too large. The solver may return `solver_error` or an inaccurate peak
+tension. Even below that threshold, halve `substep` and repeat the same
+motion until the peak changes little. Check sensitivity to `spacing` near
+a tension limit.
 
 ## Model a line that crosses the water surface
 

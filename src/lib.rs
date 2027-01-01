@@ -97,6 +97,8 @@ pub struct Output {
 /// One line. After any step error discard this state and create a new one.
 pub struct System {
     config: Config,
+    origin: V,
+    world_nodes: Vec<V>,
     cable: Cable,
     winch: Winch,
     twist: Twist,
@@ -188,11 +190,22 @@ impl System {
 
     /// Ordered positions from the guide to the vehicle. The count can change as line is paid out.
     pub fn nodes(&self) -> &[V] {
-        &self.cable.x
+        if self.origin == cable::ZERO {
+            &self.cable.x
+        } else {
+            &self.world_nodes
+        }
+    }
+
+    fn update_world_nodes(&mut self) {
+        self.world_nodes.clear();
+        self.world_nodes
+            .extend(self.cable.x.iter().map(|&x| add(x, self.origin)));
     }
 
     /// Set a still water surface in world coordinates. By default the whole line is wet.
     pub fn set_water_level(&mut self, z: f64) -> bool {
+        let z = z - self.origin[2];
         if !z.is_finite() {
             return false;
         }
@@ -207,6 +220,13 @@ impl System {
 
     /// Copy world-space triangle triples. A rejected mesh leaves the previous mesh intact.
     pub fn set_mesh(&mut self, vertices: &[V]) -> bool {
+        let local: Vec<_>;
+        let vertices = if self.origin == cable::ZERO {
+            vertices
+        } else {
+            local = vertices.iter().map(|&v| sub(v, self.origin)).collect();
+            &local
+        };
         if let Some(mesh) = mesh::Mesh::new(vertices) {
             self.cable.mesh = Some(mesh);
             return true;
@@ -214,7 +234,11 @@ impl System {
         false
     }
 
-    fn new(c: Config, end: V) -> Result<Self, &'static str> {
+    fn new(mut c: Config, end: V) -> Result<Self, &'static str> {
+        let origin = c.anchor;
+        let end = sub(end, origin);
+        c.anchor = cable::ZERO;
+        c.floor_z -= origin[2];
         let winch = Winch::new(WinchConfig {
             initial_length: c.initial_length,
             min_length: c.min_length,
@@ -263,7 +287,9 @@ impl System {
         {
             return Err("invalid tether configuration");
         }
-        Ok(Self {
+        let mut system = Self {
+            origin,
+            world_nodes: Vec::new(),
             winch,
             cable: Cable::new(&c, end)?,
             config: c,
@@ -271,7 +297,11 @@ impl System {
             tension: 0.,
             stopped: None,
             duration: 0.,
-        })
+        };
+        if origin != cable::ZERO {
+            system.update_world_nodes();
+        }
+        Ok(system)
     }
 
     fn step(
@@ -286,7 +316,24 @@ impl System {
         }
         // If integration unwinds, the partially advanced state must not be reused.
         self.stopped = Some("solver_error");
-        let result = self.integrate(input, posts, out);
+        let result = if self.origin == cable::ZERO {
+            self.integrate(input, posts, out)
+        } else {
+            let local = Input {
+                end: sub(input.end, self.origin),
+                ..*input
+            };
+            let posts: Vec<_> = posts
+                .iter()
+                .map(|p| Cylinder {
+                    center: sub(p.center, self.origin),
+                    ..*p
+                })
+                .collect();
+            let result = self.integrate(&local, &posts, out);
+            self.update_world_nodes();
+            result
+        };
         self.stopped = result.err();
         result
     }
