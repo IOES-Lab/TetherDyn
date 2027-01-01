@@ -167,9 +167,9 @@ checks the change in tension along the line and can make up to one extra
 pass per span plus 64 more passes. A long, slack line can take much longer
 to solve when it first tightens.
 
-At the iteration limit, the solver checks the last peak against
-`max_tension`. If the peak is still below the limit and the largest
-unconverged tension change times the span count exceeds the remaining
+If the last allowed pass still fails the convergence check and the peak
+is below `max_tension`, the solver compares the remaining margin with the
+largest tension change times the span count. If that product exceeds the
 margin, the step returns `solver_error` with zero duration. Otherwise the
 solver uses the last estimate, which can differ from the converged peak.
 
