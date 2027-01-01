@@ -222,10 +222,13 @@ impl System {
         false
     }
 
-    /// Largest transverse step number sqrt(T/m) dt / span in the most recent call.
+    /// Maximum `dt * sqrt(T / (M * h))` over internal nodes and substeps in the
+    /// last call, or zero if there are no internal nodes. Use the larger adjacent
+    /// tension `T`, the shorter adjacent rest length `h` and the effective node
+    /// mass `M` including added mass.
     ///
-    /// Above 1/sqrt(3) taut spans zigzag without any trip and loads are biased.
-    /// Reduce `substep` or increase `spacing` to stay below that limit.
+    /// Values above `1/sqrt(3)` indicate a risk of alternating transverse motion.
+    /// This diagnostic alone does not trigger a stop.
     pub fn transverse_number(&self) -> f64 {
         self.transverse
     }
@@ -454,7 +457,7 @@ pub extern "C" fn tether_set_water_level(system: &mut System, z: f64) -> bool {
     system.set_water_level(z)
 }
 
-/// Largest transverse step number in the last call. Keep it below 1/sqrt(3).
+/// Return the last call's transverse step number. See [`System::transverse_number`].
 #[no_mangle]
 pub extern "C" fn tether_transverse_number(system: &System) -> f64 {
     system.transverse_number()

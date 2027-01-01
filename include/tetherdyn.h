@@ -79,8 +79,10 @@ typedef double TetherQuat[4];
   bool tether_set_tension_curve(
     TetherCable * cable, const double * strain, const double * tension, size_t count);
 
-  // Largest sqrt(T/m) * substep / span in the last call. Above 1/sqrt(3) taut spans
-  // zigzag without a trip and loads are biased. Reduce substep or increase spacing.
+  // Maximum dt * sqrt(T / (M * h)) over internal nodes and substeps, or zero
+  // without internal nodes. T is the larger adjacent tension, h the shorter
+  // adjacent rest length and M the effective node mass including added mass.
+  // Above 1/sqrt(3), alternating transverse motion is possible. No trip is issued.
   double tether_transverse_number(const TetherCable * cable);
 
   // Seconds covered by load means on this call. Zero invalidates the loads.

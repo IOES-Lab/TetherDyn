@@ -195,11 +195,16 @@ curve leaves the previous setting in place and returns false from the setter.
 
 A taut line limits the substep. After each step read
 `line.transverse_number()` in Rust or `tether_transverse_number(line)` in C.
-It is the largest value of sqrt(T/m) dt / ds during the call, where T is the
-tension, m the mass per length including added mass, dt the substep and ds
-the unloaded span. Keep it below 1/sqrt(3), about 0.577. Above that limit
-neighboring nodes alternate from side to side and the loads are biased, but
-no event stops the run. Reduce `substep` or increase `spacing`.
+For each internal node, use the larger adjacent tension `T`, the shorter
+adjacent rest length `h` and the effective node mass `M`, including added
+mass. The diagnostic is the maximum of `dt * sqrt(T / (M * h))` over those
+nodes and all substeps of duration `dt`. It is zero without internal nodes.
+On a uniform grid this reduces to `(dt / h) * sqrt(T / m)`, where `m` is
+the effective mass per unit length.
+
+Values above `1/sqrt(3)` (about 0.577) indicate a risk of alternating
+transverse motion. The diagnostic alone does not stop the simulation.
+Reduce `substep` or increase `spacing` to lower it.
 
 ## Check a warning and a stop
 
