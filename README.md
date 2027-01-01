@@ -189,8 +189,9 @@ Synthetic ropes stiffen as they stretch. After creating the line, call
 `tether_set_tension_curve(line, strain, tension, count)` in C to replace the
 constant `ea`. Strain is the extension of the rope divided by its unloaded
 length and tension is in newtons. Both must be positive and rise strictly.
-The curve starts at the origin and continues with its last slope beyond the
-table. It excludes the end fitting and has no hysteresis or creep. An invalid
+Slopes must never decrease, starting with the segment from the origin to
+the first point. The last slope continues beyond the table. The curve
+excludes the end fitting and has no hysteresis or creep. An invalid
 curve leaves the previous setting in place and returns false from the setter.
 
 A taut line limits the substep. After each step read

@@ -209,8 +209,9 @@ impl System {
     /// Replace constant `ea` by (strain, tension) points for a line of fixed length.
     ///
     /// The origin is implied and the last slope continues beyond the table. Strain and
-    /// tension must rise strictly. Set `initial_length` equal to `max_length`. A rejected
-    /// curve leaves the line unchanged.
+    /// tension must rise strictly. Slopes must never decrease, starting with the
+    /// segment from the origin. Set `initial_length` equal to `max_length`.
+    /// A rejected curve leaves the line unchanged.
     pub fn set_tension_curve(&mut self, points: &[(f64, f64)]) -> bool {
         if self.config.initial_length != self.config.max_length {
             return false;
