@@ -219,21 +219,36 @@ The defaults describe a light winched tether. For a mooring line set
 Raise `max_tension` above the largest load you expect and set `end_stiffness`
 for the end fitting. For a line in air set `density` to the density of air.
 
-Synthetic ropes stiffen as they stretch. After creating the line, call
-`line.set_tension_curve(&points)` in Rust or
-`tether_set_tension_curve(line, strain, tension, count)` in C to replace the
-constant `ea`. Strain is the extension of the rope divided by its unloaded
-length and tension is in newtons. Both must be positive and rise strictly.
+Without a table, the solver uses a constant axial stiffness `ea`.
+A table describes only the rope's nonlinear elastic response. Use a curve
+measured by pulling the rope slowly in one direction. The end fitting has
+its own stiffness.
+
+After creating the line, call `line.set_tension_curve(&points)` in Rust or
+`tether_set_tension_curve(line, strain, tension, count)` in C.
+Strain is the extension of the rope divided by its unloaded length.
+Tension is in newtons. Both must be positive and rise strictly.
 Starting at the implied origin, strain increments must be at least 1e-6.
 Each slope (change in tension divided by change in strain) must be between
 1 and 1e12 N inclusive. The last slope divided by the first must not exceed
 1000. In double precision, each slope must be at least (1 − 1e-9) times
 the previous slope to allow for rounding.
 
-The last slope continues beyond the table. The curve excludes the end
-fitting and has no hysteresis or creep.
-An invalid curve leaves the previous setting in place and returns false
-from the setter.
+The last slope continues beyond the table. The solver rejects a curve if
+the rope softens over part of the strain range, apart from the rounding
+tolerance above. If the table is invalid, the setter returns `false` and
+leaves the previous setting in place.
+
+Loading and unloading follow the same curve. The model omits hysteresis,
+permanent stretch, and creep. It does not adjust stiffness for loading
+rate, mean tension, or load amplitude.
+
+Under repeated loads such as waves, a quasi-static curve can underestimate
+tension fluctuations. For cyclic loads, use stiffness measured under the
+same loading conditions.
+
+We tested the curve model only with synthetic data. We have not compared
+its predictions with rope experiments.
 
 A taut line limits the substep. After each step read
 `line.transverse_number()` in Rust or `tether_transverse_number(line)` in C.

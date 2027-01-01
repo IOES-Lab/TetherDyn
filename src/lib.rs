@@ -221,6 +221,9 @@ impl System {
 
     /// Replace constant `ea` by (strain, tension) points for a line of fixed length.
     ///
+    /// Loading and unloading follow the same elastic curve. For cyclic loads,
+    /// use stiffness measured under the same loading conditions.
+    ///
     /// The origin is implied and the last slope continues beyond the table. Strain and
     /// tension must rise strictly. From the origin, strain increments must be at
     /// least 1e-6 and slopes must be in `[1, 1e12]` N. The ratio of last to first
@@ -520,7 +523,7 @@ pub extern "C" fn tether_transverse_number(system: &System) -> f64 {
 }
 
 /// Replace constant axial stiffness by strain and tension points. Invalid curves
-/// leave the line unchanged.
+/// leave the line unchanged. See [`System::set_tension_curve`] for model limits.
 ///
 /// # Safety
 /// `strain` and `tension` must be null or point to `count` readable values each.
