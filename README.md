@@ -160,6 +160,21 @@ obstacles. Neither quantity identifies a knot. The warning helper compares
 absolute twist against a fraction of a positive stop limit. Check the step
 result for hard stops even when the warning is clear.
 
+## Choose the solver iterations
+
+`iterations` sets the minimum number of passes per substep. The solver
+checks the change in tension along the line and can make up to one extra
+pass per span. A long, slack line can take much longer to solve when it
+first tightens.
+
+At the iteration limit, the solver checks the last peak against
+`max_tension`. If the peak is still below the limit and the largest
+unconverged tension change times the span count exceeds the remaining
+margin, the step returns `solver_error` with zero duration. Discard the
+loads and recreate the line. Otherwise the solver uses the last estimate,
+which can differ from the converged peak. Check sensitivity to the substep
+and spacing when operating near a limit.
+
 ## Model a line that crosses the water surface
 
 The solver assumes full immersion unless you specify a flat water surface.

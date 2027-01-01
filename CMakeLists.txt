@@ -12,7 +12,7 @@ add_custom_command(
   OUTPUT "${RUST_LIB}"
   COMMAND ${CARGO_EXECUTABLE} build --release --locked --offline
     --target-dir "${RUST_TARGET_DIR}"
-  DEPENDS ${RUST_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/src/cable/qr.rs" Cargo.toml Cargo.lock
+  DEPENDS ${RUST_SOURCES} Cargo.toml Cargo.lock
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   COMMENT "Building the Rust tether solver"
   VERBATIM)

@@ -3,16 +3,6 @@
 
 use crate::{mesh::Mesh, Config, Cylinder, V};
 
-mod qr;
-pub(super) use self::qr::CableFailure;
-use std::convert::Infallible;
-
-impl CableFailure {
-    pub(super) fn is_nonfinite(&self) -> bool {
-        matches!(self, Self::Nonfinite)
-    }
-}
-
 pub const ZERO: V = [0.; 3];
 pub fn sub(a: V, b: V) -> V {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -50,6 +40,7 @@ struct Edge {
 pub struct Load {
     pub force: V,
     pub crossing: bool,
+    pub iteration_limit: bool,
     pub anchor: f64,
     pub peak: f64,
     pub strain: f64,
@@ -74,324 +65,6 @@ pub struct Cable {
     weights: Vec<f64>,
     length: f64,
     pub water_level: Option<f64>,
-}
-
-impl qr::State for Cable {
-    fn positions(&self) -> &[V] {
-        &self.x
-    }
-    fn velocities(&self) -> &[V] {
-        &self.v
-    }
-    fn previous(&self) -> &[V] {
-        &self.previous
-    }
-    fn weights(&self) -> &[f64] {
-        &self.weights
-    }
-    fn length(&self) -> f64 {
-        self.length
-    }
-    fn spans(&self) -> usize {
-        self.edges.len()
-    }
-
-    fn span(&self, index: usize) -> qr::Span {
-        let Edge {
-            rest,
-            direction,
-            lambda,
-            diagonal,
-            next,
-            rhs,
-        } = self.edges[index];
-        qr::Span {
-            rest,
-            direction,
-            lambda,
-            diagonal,
-            next,
-            rhs,
-        }
-    }
-
-    fn set_span(&mut self, index: usize, span: qr::Span) {
-        let qr::Span {
-            rest,
-            direction,
-            lambda,
-            diagonal,
-            next,
-            rhs,
-        } = span;
-        self.edges[index] = Edge {
-            rest,
-            direction,
-            lambda,
-            diagonal,
-            next,
-            rhs,
-        };
-    }
-
-    fn set_position(&mut self, index: usize, x: V) {
-        self.x[index] = x;
-    }
-
-    fn set_velocity(&mut self, index: usize, v: V) {
-        self.v[index] = v;
-    }
-}
-
-impl qr::LoadView for Load {
-    fn fields(&self) -> qr::LoadFields {
-        qr::LoadFields {
-            force: self.force,
-            crossing: self.crossing,
-            anchor: self.anchor,
-            peak: self.peak,
-            strain: self.strain,
-            contacts: self.contacts,
-            clearance: self.clearance,
-            wrap: self.wrap,
-            floor_load: self.floor_load,
-            floor_drag: self.floor_drag,
-            self_load: self.self_load,
-            hull_load: self.hull_load,
-            hull_moment: self.hull_moment,
-            hull_overlap: self.hull_overlap,
-        }
-    }
-}
-
-struct Legacy;
-struct Checked;
-
-trait Math {
-    type Error;
-
-    fn finite(value: f64) -> Result<f64, Self::Error>;
-    fn positive(value: f64) -> Result<f64, Self::Error>;
-
-    fn plus(a: f64, b: f64) -> Result<f64, Self::Error> {
-        Self::finite(a + b)
-    }
-
-    fn minus(a: f64, b: f64) -> Result<f64, Self::Error> {
-        Self::finite(a - b)
-    }
-
-    fn mul(a: f64, b: f64) -> Result<f64, Self::Error> {
-        Self::finite(a * b)
-    }
-
-    fn over(a: f64, b: f64) -> Result<f64, Self::Error> {
-        Self::positive(b)?;
-        Self::finite(a / b)
-    }
-
-    fn vector(value: V) -> Result<V, Self::Error> {
-        for x in value {
-            Self::finite(x)?;
-        }
-        Ok(value)
-    }
-
-    fn sum(a: V, b: V) -> Result<V, Self::Error> {
-        let mut result = ZERO;
-        for k in 0..3 {
-            result[k] = Self::plus(a[k], b[k])?;
-        }
-        Ok(result)
-    }
-
-    fn difference(a: V, b: V) -> Result<V, Self::Error> {
-        let mut result = ZERO;
-        for k in 0..3 {
-            result[k] = Self::minus(a[k], b[k])?;
-        }
-        Ok(result)
-    }
-
-    fn times(v: V, factor: f64) -> Result<V, Self::Error> {
-        let mut result = ZERO;
-        for k in 0..3 {
-            result[k] = Self::mul(v[k], factor)?;
-        }
-        Ok(result)
-    }
-
-    fn inner(a: V, b: V) -> Result<f64, Self::Error> {
-        let x = Self::mul(a[0], b[0])?;
-        let y = Self::mul(a[1], b[1])?;
-        let xy = Self::plus(x, y)?;
-        let z = Self::mul(a[2], b[2])?;
-        Self::plus(xy, z)
-    }
-
-    fn norm(v: V) -> Result<f64, Self::Error> {
-        Self::finite(Self::inner(v, v)?.sqrt())
-    }
-
-    fn tangent(v: V) -> Result<V, Self::Error> {
-        let len = Self::norm(v)?;
-        Self::times(v, 1. / len.max(1e-12))
-    }
-}
-
-impl Math for Legacy {
-    type Error = Infallible;
-
-    fn finite(value: f64) -> Result<f64, Infallible> {
-        Ok(value)
-    }
-
-    fn positive(value: f64) -> Result<f64, Infallible> {
-        Ok(value)
-    }
-}
-
-impl Math for Checked {
-    type Error = CableFailure;
-
-    fn finite(value: f64) -> Result<f64, CableFailure> {
-        if value.is_finite() {
-            Ok(value)
-        } else {
-            Err(CableFailure::Nonfinite)
-        }
-    }
-
-    fn positive(value: f64) -> Result<f64, CableFailure> {
-        if Self::finite(value)? > 0. {
-            Ok(value)
-        } else {
-            Err(CableFailure::Uncertified)
-        }
-    }
-}
-
-fn infallible<T>(result: Result<T, Infallible>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-
-trait LoadTarget<P: Math> {
-    fn line(&self) -> &Cable;
-    fn write_velocity(&mut self, j: usize, value: V) -> Result<(), P::Error>;
-}
-
-impl LoadTarget<Legacy> for Cable {
-    fn line(&self) -> &Cable {
-        self
-    }
-
-    fn write_velocity(&mut self, j: usize, value: V) -> Result<(), Infallible> {
-        self.v[j] = value;
-        Ok(())
-    }
-}
-
-impl LoadTarget<Checked> for qr::FinalLoop<'_, Cable> {
-    fn line(&self) -> &Cable {
-        self.state()
-    }
-
-    fn write_velocity(&mut self, j: usize, value: V) -> Result<(), CableFailure> {
-        self.store_velocity(j, value)
-    }
-}
-
-fn initial_load(bending: V) -> Load {
-    Load {
-        force: bending,
-        clearance: f64::INFINITY,
-        ..Load::default()
-    }
-}
-
-fn crossing(c: &Config) -> Load {
-    Load {
-        crossing: true,
-        clearance: -0.5 * c.diameter,
-        contacts: 1,
-        ..Load::default()
-    }
-}
-
-fn finish_load<P: Math>(
-    target: &mut impl LoadTarget<P>,
-    c: &Config,
-    flow: V,
-    dt: f64,
-    mut out: Load,
-) -> Result<(Load, V), P::Error> {
-    let n = target.line().edges.len();
-    let mut distributed = ZERO;
-    for i in 0..n {
-        let line = target.line();
-        let e = line.edges[i];
-        let dt2 = P::mul(dt, dt)?;
-        let force = P::over(e.lambda, dt2)?;
-        let chord = P::difference(line.x[i + 1], line.x[i])?;
-        let ds = P::norm(chord)?;
-        let unloaded = if i + 1 == n {
-            let extra = P::over(c.ea, c.end_stiffness)?;
-            P::plus(e.rest, extra)?
-        } else {
-            e.rest
-        };
-        let extension = P::minus(ds, e.rest)?;
-        let strain = P::over(extension, unloaded)?;
-        out.strain = out.strain.max(strain);
-        out.peak = out.peak.max(force);
-        if i == 0 {
-            out.anchor = force.max(0.);
-        }
-        if i + 1 == n {
-            let reaction = P::times(e.direction, -force)?;
-            distributed = line.end_load::<P>(c, flow, dt)?;
-            let end = P::sum(reaction, distributed)?;
-            out.force = P::sum(out.force, end)?;
-        }
-        if i > 0 {
-            let delta = P::difference(line.x[i], line.previous[i])?;
-            let inv = P::over(1., dt)?;
-            let value = P::times(delta, inv)?;
-            target.write_velocity(i, value)?;
-        }
-    }
-    Ok((out, distributed))
-}
-
-fn reserve<T>(len: usize) -> Result<Vec<T>, CableFailure> {
-    let bytes = std::mem::size_of::<T>();
-    if len
-        .checked_mul(bytes)
-        .is_none_or(|size| size > isize::MAX as usize)
-    {
-        return Err(CableFailure::Uncertified);
-    }
-    let mut buffer = Vec::new();
-    buffer
-        .try_reserve_exact(len)
-        .map_err(|_| CableFailure::Uncertified)?;
-    Ok(buffer)
-}
-
-fn copy_buffer<T: Copy>(data: &[T]) -> Result<Vec<T>, CableFailure> {
-    let mut buffer = reserve(data.len())?;
-    buffer.extend_from_slice(data);
-    Ok(buffer)
-}
-
-fn fixed_value(got: f64, expected: f64) -> Result<(), CableFailure> {
-    if Checked::finite(got)? != expected {
-        return Err(CableFailure::Uncertified);
-    }
-    Ok(())
 }
 
 impl Cylinder {
@@ -607,98 +280,59 @@ impl Cable {
 
     // Half of the last span's distributed load belongs to the prescribed
     // attachment. Its velocity is imposed by Gazebo, so there is no drag solve.
-    fn end_load<P: Math>(&self, c: &Config, flow: V, dt: f64) -> Result<V, P::Error> {
+    fn end_load(&self, c: &Config, flow: V, dt: f64) -> V {
         let n = self.edges.len();
-        let chord = P::difference(self.x[n], self.x[n - 1])?;
-        let tangent = P::tangent(chord)?;
-        let delta = P::difference(self.x[n], self.previous[n])?;
-        let inv = P::over(1., dt)?;
-        let velocity = P::times(delta, inv)?;
-        let relative = P::difference(flow, velocity)?;
-        let along = P::inner(relative, tangent)?;
-        let axial = P::times(tangent, along)?;
-        let normal = P::difference(relative, axial)?;
+        let tangent = unit(sub(self.x[n], self.x[n - 1]));
+        let relative = sub(flow, scale(sub(self.x[n], self.previous[n]), 1. / dt));
+        let axial = scale(tangent, dot(relative, tangent));
+        let normal = sub(relative, axial);
         let wet = self.water_level.map_or(1., |level| {
             wet_weight(self.previous[n][2], self.previous[n - 1][2], level)
         });
-        let half = P::mul(0.5, c.density)?;
-        let width = P::mul(half, c.diameter)?;
-        let k = P::mul(width, wet)?;
-        let kn = P::mul(k, c.cd_normal)?;
-        let vn = P::norm(normal)?;
-        let fnorm = P::times(normal, P::mul(kn, vn)?)?;
-        let kt = P::mul(k, c.cd_tangent)?;
-        let kt = P::mul(kt, std::f64::consts::PI)?;
-        let vt = P::norm(axial)?;
-        let ftan = P::times(axial, P::mul(kt, vt)?)?;
-        let mut f = P::sum(fnorm, ftan)?;
-        let full = P::mul(c.density, c.displaced_area)?;
-        let displaced = P::mul(full, wet)?;
-        let excess = P::minus(displaced, c.mass_per_m)?;
-        let gravity = P::mul(excess, 9.81)?;
-        f[2] = P::plus(f[2], gravity)?;
-        let length = P::mul(self.edges[n - 1].rest, 0.5)?;
-        P::times(f, length)
+        let k = 0.5 * c.density * c.diameter * wet;
+        let mut f = add(
+            scale(normal, k * c.cd_normal * mag(normal)),
+            scale(axial, k * c.cd_tangent * std::f64::consts::PI * mag(axial)),
+        );
+        let displaced = c.density * c.displaced_area * wet;
+        f[2] += (displaced - c.mass_per_m) * 9.81;
+        scale(f, self.edges[n - 1].rest * 0.5)
     }
 
     fn predict(&mut self, c: &Config, flow: V, dt: f64) -> V {
-        infallible(self.predict_with::<Legacy>(c, flow, dt))
-    }
-
-    fn predict_with<P: Math>(&mut self, c: &Config, flow: V, dt: f64) -> Result<V, P::Error> {
         let n = self.edges.len();
-        self.previous.clear();
-        self.previous.extend_from_slice(&self.x);
+        self.previous.clone_from(&self.x);
         self.weights.resize(n + 1, 0.);
         self.weights[n] = 0.;
         for i in 1..n {
-            let left = P::difference(self.previous[i], self.previous[i - 1])?;
-            let right = P::difference(self.previous[i + 1], self.previous[i])?;
-            let a = P::tangent(left)?;
-            let b = P::tangent(right)?;
-            let t = P::tangent(P::sum(a, b)?)?;
-            let sum = P::plus(self.edges[i - 1].rest, self.edges[i].rest)?;
-            let ds = P::mul(0.5, sum)?;
+            let left = sub(self.previous[i], self.previous[i - 1]);
+            let right = sub(self.previous[i + 1], self.previous[i]);
+            let t = unit(add(unit(left), unit(right)));
+            let ds = 0.5 * (self.edges[i - 1].rest + self.edges[i].rest);
             let wet = self.water_level.map_or(1., |level| {
                 let z = self.previous[i][2];
                 let left = wet_weight(z, self.previous[i - 1][2], level);
                 let right = wet_weight(z, self.previous[i + 1][2], level);
                 (left * self.edges[i - 1].rest + right * self.edges[i].rest) / (2. * ds)
             });
-            let full = P::mul(c.density, c.displaced_area)?;
-            let displaced = P::mul(full, wet)?;
-            let added = P::mul(c.added_mass, displaced)?;
-            let mass = P::plus(c.mass_per_m, added)?;
-            let lumped = P::mul(mass, ds)?;
-            let inverse = P::over(1., lumped)?;
-            self.weights[i] = P::positive(inverse)?;
-            let relative = P::difference(flow, self.v[i])?;
-            let along = P::inner(relative, t)?;
-            let axial = P::times(t, along)?;
-            let normal = P::difference(relative, axial)?;
-            let half = P::mul(0.5, c.density)?;
-            let width = P::mul(half, c.diameter)?;
-            let wet_width = P::mul(width, wet)?;
-            let impulse = P::mul(wet_width, dt)?;
-            let k = P::over(impulse, mass)?;
+            let displaced = c.density * c.displaced_area * wet;
+            let mass = c.mass_per_m + c.added_mass * displaced;
+            self.weights[i] = 1. / (mass * ds);
+            let relative = sub(flow, self.v[i]);
+            let axial = scale(t, dot(relative, t));
+            let normal = sub(relative, axial);
+            let k = 0.5 * c.density * c.diameter * wet * dt / mass;
             // Implicit damping in each direction prevents drag reversing velocity.
-            let drag = |w: V, cd: f64| -> Result<V, P::Error> {
-                let factor = P::mul(k, cd)?;
-                let beta = P::mul(factor, P::norm(w)?)?;
-                let denominator = P::plus(1., beta)?;
-                let fraction = P::over(beta, denominator)?;
-                P::times(w, fraction)
+            let drag = |w: V, cd: f64| {
+                let beta = k * cd * mag(w);
+                scale(w, beta / (1. + beta))
             };
-            let dn = drag(normal, c.cd_normal)?;
-            let ct = P::mul(c.cd_tangent, std::f64::consts::PI)?;
-            let da = drag(axial, ct)?;
-            let dv = P::sum(dn, da)?;
-            self.v[i] = P::sum(self.v[i], dv)?;
-            let excess = P::minus(displaced, c.mass_per_m)?;
-            let gravity = P::mul(excess, 9.81)?;
-            let impulse = P::mul(gravity, dt)?;
-            let vz = P::over(impulse, mass)?;
-            self.v[i][2] = P::plus(self.v[i][2], vz)?;
+            let dv = add(
+                drag(normal, c.cd_normal),
+                drag(axial, c.cd_tangent * std::f64::consts::PI),
+            );
+            self.v[i] = add(self.v[i], dv);
+            self.v[i][2] += (displaced - c.mass_per_m) * 9.81 * dt / mass;
         }
         let mut tip_force = ZERO;
         // Bending energy EI |t_right - t_left|^2 / (2 ds) at each interior vertex.
@@ -724,15 +358,14 @@ impl Cable {
             }
         }
         for i in 1..n {
-            let delta = P::times(self.v[i], dt)?;
-            self.x[i] = P::sum(self.x[i], delta)?;
+            self.x[i] = add(self.x[i], scale(self.v[i], dt));
         }
-        Ok(tip_force)
+        tip_force
     }
 
     // Compliant tension constraints. The shared node of neighboring edges
     // gives a tridiagonal system. Slack spans can buckle in contact mode.
-    fn stretch(&mut self, dt: f64, c: &Config, paid: f64) {
+    fn stretch(&mut self, dt: f64, c: &Config, paid: f64) -> (f64, f64) {
         let n = self.edges.len();
         let mut last = Edge::default();
         for (i, e) in self.edges.iter_mut().enumerate() {
@@ -773,6 +406,8 @@ impl Cable {
             }
             last = *e;
         }
+        let mut peak = 0.0_f64;
+        let mut delta = 0.0_f64;
         let mut correction = 0.;
         for (i, e) in self.edges.iter_mut().enumerate().rev() {
             let inc = (e.rhs - correction) / e.diagonal;
@@ -785,9 +420,12 @@ impl Cable {
             };
             correction = e.next * dl;
             e.lambda += dl;
+            peak = peak.max(e.lambda);
+            delta = delta.max(dl.abs());
             self.x[i] = add(self.x[i], scale(e.direction, dl * self.weights[i]));
             self.x[i + 1] = sub(self.x[i + 1], scale(e.direction, dl * self.weights[i + 1]));
         }
+        (peak / (dt * dt), delta / (dt * dt))
     }
 
     fn project(&mut self, c: &Config, i: usize, f: f64, r: V, depth: f64) {
@@ -916,166 +554,6 @@ impl Cable {
         true
     }
 
-    // Only after before_remesh has proved that all optional objects are absent.
-    fn fixed_copy(&self, c: &Config, flow: V, end: V, dt: f64) -> Result<Self, CableFailure> {
-        let n = self.edges.len();
-        let nodes = n.checked_add(1).ok_or(CableFailure::Uncertified)?;
-        if n == 0 {
-            return Err(CableFailure::Uncertified);
-        }
-        let old = if self.previous.is_empty() && self.weights.is_empty() {
-            0
-        } else {
-            nodes
-        };
-        if self.x.len() != nodes
-            || self.v.len() != nodes
-            || self.previous.len() != old
-            || self.weights.len() != old
-        {
-            return Err(CableFailure::Uncertified);
-        }
-        Checked::vector(flow)?;
-        Checked::vector(end)?;
-        for value in [
-            dt,
-            c.diameter,
-            c.mass_per_m,
-            c.displaced_area,
-            c.density,
-            c.ea,
-            c.end_stiffness,
-            c.max_tension,
-        ] {
-            Checked::positive(value)?;
-        }
-        for value in [c.cd_normal, c.cd_tangent] {
-            if Checked::finite(value)? < 0. {
-                return Err(CableFailure::Uncertified);
-            }
-        }
-        Checked::vector(c.anchor)?;
-        for k in 0..3 {
-            fixed_value(self.x[0][k], c.anchor[k])?;
-            fixed_value(self.v[0][k], 0.)?;
-            if old != 0 {
-                fixed_value(self.previous[0][k], c.anchor[k])?;
-            }
-        }
-        if old != 0 {
-            for j in [0, n] {
-                fixed_value(self.weights[j], 0.)?;
-            }
-        }
-        for i in 0..n {
-            Checked::positive(self.edges[i].rest)?;
-            Checked::vector(self.x[i + 1])?;
-            Checked::vector(self.v[i + 1])?;
-        }
-        Ok(Self {
-            mesh: None,
-            hull: None,
-            water_level: None,
-            length: self.length,
-            x: copy_buffer(&self.x)?,
-            v: copy_buffer(&self.v)?,
-            edges: copy_buffer(&self.edges)?,
-            previous: reserve(nodes)?,
-            weights: reserve(nodes)?,
-        })
-    }
-
-    fn remesh_and_cross(&mut self, length: f64, c: &Config, posts: &[Cylinder]) -> bool {
-        self.remesh(length, c, posts);
-        self.mesh.as_ref().is_some_and(|m| {
-            self.x
-                .windows(2)
-                .any(|ab| m.nearest(ab[0], ab[1], 1e-10).is_some())
-        })
-    }
-
-    fn prescribe<P: Math>(&mut self, end: V, dt: f64) -> Result<(), P::Error> {
-        let n = self.edges.len();
-        self.x[n] = end;
-        let delta = P::difference(end, self.previous[n])?;
-        let inv = P::over(1., dt)?;
-        self.v[n] = P::times(delta, inv)?;
-        for edge in &mut self.edges {
-            edge.lambda = 0.;
-        }
-        Ok(())
-    }
-
-    pub(super) fn try_advance(
-        &mut self,
-        c: &Config,
-        flow: V,
-        end: V,
-        length: f64,
-        posts: &[Cylinder],
-        dt: f64,
-    ) -> Result<Load, CableFailure> {
-        let paid = length - self.length;
-        let grid = match qr::before_remesh(qr::Scope {
-            old_length: self.length,
-            winch_length: length,
-            paid,
-            posts: posts.len(),
-            mesh: self.mesh.is_some(),
-            hull: self.hull.is_some(),
-            water_level: self.water_level,
-            floor_z: c.floor_z,
-            resolve_self_contact: c.resolve_self_contact,
-            ei: c.ei,
-            added_mass: c.added_mass,
-            end_damping: c.end_damping,
-        })? {
-            qr::Gate::BeforeRemesh => {
-                return Ok(self.advance(c, flow, end, length, posts, dt));
-            }
-            qr::Gate::Fixed(grid) => grid,
-        };
-
-        let mut work = self.fixed_copy(c, flow, end, dt)?;
-        if work.remesh_and_cross(length, c, posts) {
-            return Ok(crossing(c));
-        }
-        let bending = work.predict_with::<Checked>(c, flow, dt)?;
-        work.prescribe::<Checked>(end, dt)?;
-        let step = qr::Step {
-            anchor: c.anchor,
-            end,
-            dt,
-            ea: c.ea,
-            end_stiffness: c.end_stiffness,
-            mass_per_m: c.mass_per_m,
-            max_tension: c.max_tension,
-            length,
-            paid,
-            bending,
-        };
-        let prepared = qr::Prepared {
-            original: &*self,
-            work,
-            step,
-        };
-        let (next, load) = match qr::propose(grid, prepared)? {
-            qr::Outcome::Outside(prepared) => {
-                let qr::Prepared { mut work, step, .. } = prepared;
-                let load = work.iterate(c, flow, step.end, posts, step.dt, step.paid, step.bending);
-                (work, load)
-            }
-            qr::Outcome::Pending(pending) => {
-                let certified = pending.finish(|target| {
-                    finish_load::<Checked>(target, c, flow, dt, initial_load(bending))
-                })?;
-                (certified.work, certified.load)
-            }
-        };
-        *self = next;
-        Ok(load)
-    }
-
     pub fn advance(
         &mut self,
         c: &Config,
@@ -1085,29 +563,37 @@ impl Cable {
         posts: &[Cylinder],
         dt: f64,
     ) -> Load {
+        let crossing = || Load {
+            crossing: true,
+            clearance: -0.5 * c.diameter,
+            contacts: 1,
+            ..Load::default()
+        };
         let paid = length - self.length;
-        if self.remesh_and_cross(length, c, posts) {
-            return crossing(c);
+        self.remesh(length, c, posts);
+        if self.mesh.as_ref().is_some_and(|m| {
+            self.x
+                .windows(2)
+                .any(|ab| m.nearest(ab[0], ab[1], 1e-10).is_some())
+        }) {
+            return crossing();
         }
         let bending = self.predict(c, flow, dt);
-        infallible(self.prescribe::<Legacy>(end, dt));
-        self.iterate(c, flow, end, posts, dt, paid, bending)
-    }
-
-    fn iterate(
-        &mut self,
-        c: &Config,
-        flow: V,
-        end: V,
-        posts: &[Cylinder],
-        dt: f64,
-        paid: f64,
-        bending: V,
-    ) -> Load {
-        let mut out = initial_load(bending);
+        let n = self.edges.len();
+        self.x[n] = end;
+        self.v[n] = scale(sub(end, self.previous[n]), 1. / dt);
+        for edge in &mut self.edges {
+            edge.lambda = 0.;
+        }
+        let mut out = Load {
+            force: bending,
+            clearance: f64::INFINITY,
+            ..Load::default()
+        };
         let mut pairs = Vec::new();
-        for _ in 0..c.iterations {
-            self.stretch(dt, c, paid);
+        let minimum = c.iterations as usize;
+        for iteration in 0..minimum + n {
+            let (peak, delta) = self.stretch(dt, c, paid);
             for post in posts {
                 self.contact(c, post);
             }
@@ -1125,18 +611,54 @@ impl Cable {
                 self.floor(c, dt, &mut out);
             }
             if !self.mesh_contact(c) {
-                return crossing(c);
+                return crossing();
+            }
+            if iteration + 1 < minimum {
+                continue;
+            }
+            if delta <= 1e-8 + 1e-6 * peak {
+                break;
+            }
+            if iteration + 1 == minimum + n
+                && peak < c.max_tension
+                && n as f64 * delta > c.max_tension - peak
+            {
+                out.iteration_limit = true;
+                return out;
             }
         }
         self.hull_contact(end, dt, &mut out, true);
-        let (mut out, _) = infallible(finish_load::<Legacy>(self, c, flow, dt, out));
+        for i in 0..n {
+            let e = self.edges[i];
+            let force = e.lambda / (dt * dt);
+            let ds = mag(sub(self.x[i + 1], self.x[i]));
+            let unloaded = if i + 1 == n {
+                e.rest + c.ea / c.end_stiffness
+            } else {
+                e.rest
+            };
+            out.strain = out.strain.max((ds - e.rest) / unloaded);
+            out.peak = out.peak.max(force);
+            if i == 0 {
+                out.anchor = force.max(0.);
+            }
+            if i + 1 == n {
+                out.force = add(
+                    out.force,
+                    add(scale(e.direction, -force), self.end_load(c, flow, dt)),
+                );
+            }
+            if i > 0 {
+                self.v[i] = scale(sub(self.x[i], self.previous[i]), 1. / dt);
+            }
+        }
         if let Some(mesh) = &self.mesh {
             let radius = c.diameter * 0.5;
             // A node can cross a thin surface and end outside its
             // contact radius in one step. Check its trajectory as well.
             for (&a, &b) in self.previous.iter().zip(&self.x) {
                 if mesh.nearest(a, b, 1e-10).is_some() {
-                    return crossing(c);
+                    return crossing();
                 }
             }
             // On a general surface use the turning of the cable across a
