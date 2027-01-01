@@ -5,15 +5,11 @@ use crate::{mesh::Mesh, Config, Cylinder, V};
 
 mod qr;
 pub(super) use self::qr::CableFailure;
-use self::qr::{At, Cause, Evidence, Failure, Row, Stage};
 use std::convert::Infallible;
 
 impl CableFailure {
     pub(super) fn is_nonfinite(&self) -> bool {
-        match self {
-            Self::Nonfinite(_) => true,
-            Self::Uncertified(_) => false,
-        }
+        matches!(self, Self::Nonfinite)
     }
 }
 
@@ -81,21 +77,61 @@ pub struct Cable {
 }
 
 impl qr::State for Cable {
-    fn positions(&self) -> &[V] { &self.x }
-    fn velocities(&self) -> &[V] { &self.v }
-    fn previous(&self) -> &[V] { &self.previous }
-    fn weights(&self) -> &[f64] { &self.weights }
-    fn length(&self) -> f64 { self.length }
-    fn spans(&self) -> usize { self.edges.len() }
+    fn positions(&self) -> &[V] {
+        &self.x
+    }
+    fn velocities(&self) -> &[V] {
+        &self.v
+    }
+    fn previous(&self) -> &[V] {
+        &self.previous
+    }
+    fn weights(&self) -> &[f64] {
+        &self.weights
+    }
+    fn length(&self) -> f64 {
+        self.length
+    }
+    fn spans(&self) -> usize {
+        self.edges.len()
+    }
 
     fn span(&self, index: usize) -> qr::Span {
-        let Edge { rest, direction, lambda, diagonal, next, rhs } = self.edges[index];
-        qr::Span { rest, direction, lambda, diagonal, next, rhs }
+        let Edge {
+            rest,
+            direction,
+            lambda,
+            diagonal,
+            next,
+            rhs,
+        } = self.edges[index];
+        qr::Span {
+            rest,
+            direction,
+            lambda,
+            diagonal,
+            next,
+            rhs,
+        }
     }
 
     fn set_span(&mut self, index: usize, span: qr::Span) {
-        let qr::Span { rest, direction, lambda, diagonal, next, rhs } = span;
-        self.edges[index] = Edge { rest, direction, lambda, diagonal, next, rhs };
+        let qr::Span {
+            rest,
+            direction,
+            lambda,
+            diagonal,
+            next,
+            rhs,
+        } = span;
+        self.edges[index] = Edge {
+            rest,
+            direction,
+            lambda,
+            diagonal,
+            next,
+            rhs,
+        };
     }
 
     fn set_position(&mut self, index: usize, x: V) {
@@ -128,134 +164,89 @@ impl qr::LoadView for Load {
     }
 }
 
-fn location(stage: Stage, row: Row) -> At {
-    At { stage, row, component: None }
-}
-
-fn reject(at: At, op: &'static str, cause: Cause, evidence: Evidence) -> CableFailure {
-    CableFailure::Uncertified(Failure { at, op, cause, evidence })
-}
-
-// Both paths evaluate the same expressions. Only the fixed-grid preparation
-// and the selected finalizer can reject an intermediate before a max hides it.
 struct Legacy;
 struct Checked;
-
-#[derive(Clone, Copy)]
-struct DotOps {
-    base: &'static str,
-    sum_xy: &'static str,
-    sum_xyz: &'static str,
-}
-
-macro_rules! dot_ops {
-    ($name:literal) => {
-        DotOps {
-            base: $name,
-            sum_xy: concat!($name, ".sum_xy"),
-            sum_xyz: concat!($name, ".sum_xyz"),
-        }
-    };
-}
 
 trait Math {
     type Error;
 
-    fn inspect(
-        at: At, op: &'static str, value: f64, evidence: Evidence, positive: bool,
-    ) -> Result<f64, Self::Error>;
+    fn finite(value: f64) -> Result<f64, Self::Error>;
+    fn positive(value: f64) -> Result<f64, Self::Error>;
 
-    fn finite(at: At, op: &'static str, value: f64) -> Result<f64, Self::Error> {
-        Self::inspect(at, op, value, Evidence::Value(value), false)
+    fn plus(a: f64, b: f64) -> Result<f64, Self::Error> {
+        Self::finite(a + b)
     }
 
-    fn positive(at: At, op: &'static str, value: f64) -> Result<f64, Self::Error> {
-        Self::inspect(at, op, value, Evidence::Values(value, 0.), true)
+    fn minus(a: f64, b: f64) -> Result<f64, Self::Error> {
+        Self::finite(a - b)
     }
 
-    fn calc(
-        at: At, op: &'static str, left: f64, right: f64, result: f64,
-    ) -> Result<f64, Self::Error> {
-        Self::inspect(at, op, result, Evidence::Arithmetic { left, right, result }, false)
+    fn mul(a: f64, b: f64) -> Result<f64, Self::Error> {
+        Self::finite(a * b)
     }
 
-    fn plus(at: At, op: &'static str, a: f64, b: f64) -> Result<f64, Self::Error> {
-        Self::calc(at, op, a, b, a + b)
+    fn over(a: f64, b: f64) -> Result<f64, Self::Error> {
+        Self::positive(b)?;
+        Self::finite(a / b)
     }
 
-    fn minus(at: At, op: &'static str, a: f64, b: f64) -> Result<f64, Self::Error> {
-        Self::calc(at, op, a, b, a - b)
-    }
-
-    fn mul(at: At, op: &'static str, a: f64, b: f64) -> Result<f64, Self::Error> {
-        Self::calc(at, op, a, b, a * b)
-    }
-
-    fn over(at: At, op: &'static str, a: f64, b: f64) -> Result<f64, Self::Error> {
-        Self::positive(at, op, b)?;
-        Self::calc(at, op, a, b, a / b)
-    }
-
-    fn vector(at: At, op: &'static str, value: V) -> Result<V, Self::Error> {
-        for (k, x) in value.into_iter().enumerate() {
-            Self::finite(At { component: Some(k), ..at }, op, x)?;
+    fn vector(value: V) -> Result<V, Self::Error> {
+        for x in value {
+            Self::finite(x)?;
         }
         Ok(value)
     }
 
-    // Finish checking each lane before evaluating the next. Only return a full vector.
-    fn sum(at: At, op: &'static str, a: V, b: V) -> Result<V, Self::Error> {
+    fn sum(a: V, b: V) -> Result<V, Self::Error> {
         let mut result = ZERO;
         for k in 0..3 {
-            result[k] = Self::plus(At { component: Some(k), ..at }, op, a[k], b[k])?;
+            result[k] = Self::plus(a[k], b[k])?;
         }
         Ok(result)
     }
 
-    fn difference(at: At, op: &'static str, a: V, b: V) -> Result<V, Self::Error> {
+    fn difference(a: V, b: V) -> Result<V, Self::Error> {
         let mut result = ZERO;
         for k in 0..3 {
-            result[k] = Self::minus(At { component: Some(k), ..at }, op, a[k], b[k])?;
+            result[k] = Self::minus(a[k], b[k])?;
         }
         Ok(result)
     }
 
-    fn times(at: At, op: &'static str, v: V, factor: f64) -> Result<V, Self::Error> {
+    fn times(v: V, factor: f64) -> Result<V, Self::Error> {
         let mut result = ZERO;
         for k in 0..3 {
-            result[k] = Self::mul(At { component: Some(k), ..at }, op, v[k], factor)?;
+            result[k] = Self::mul(v[k], factor)?;
         }
         Ok(result)
     }
 
-    fn inner(at: At, ops: DotOps, a: V, b: V) -> Result<f64, Self::Error> {
-        let product = |k: usize| {
-            Self::mul(At { component: Some(k), ..at }, ops.base, a[k], b[k])
-        };
-        let x = product(0)?;
-        let y = product(1)?;
-        let xy = Self::plus(at, ops.sum_xy, x, y)?;
-        let z = product(2)?;
-        Self::plus(at, ops.sum_xyz, xy, z)
+    fn inner(a: V, b: V) -> Result<f64, Self::Error> {
+        let x = Self::mul(a[0], b[0])?;
+        let y = Self::mul(a[1], b[1])?;
+        let xy = Self::plus(x, y)?;
+        let z = Self::mul(a[2], b[2])?;
+        Self::plus(xy, z)
     }
 
-    fn norm(at: At, ops: DotOps, v: V) -> Result<f64, Self::Error> {
-        let squared = Self::inner(at, ops, v, v)?;
-        Self::finite(at, ops.base, squared.sqrt())
+    fn norm(v: V) -> Result<f64, Self::Error> {
+        Self::finite(Self::inner(v, v)?.sqrt())
     }
 
-    fn tangent(at: At, ops: DotOps, v: V) -> Result<V, Self::Error> {
-        let len = Self::norm(at, ops, v)?;
-        Self::times(at, ops.base, v, 1. / len.max(1e-12))
+    fn tangent(v: V) -> Result<V, Self::Error> {
+        let len = Self::norm(v)?;
+        Self::times(v, 1. / len.max(1e-12))
     }
 }
 
 impl Math for Legacy {
     type Error = Infallible;
 
-    fn inspect(
-        _: At, _: &'static str, value: f64, _: Evidence, _: bool,
-    ) -> Result<f64, Infallible> {
+    fn finite(value: f64) -> Result<f64, Infallible> {
+        Ok(value)
+    }
+
+    fn positive(value: f64) -> Result<f64, Infallible> {
         Ok(value)
     }
 }
@@ -263,17 +254,20 @@ impl Math for Legacy {
 impl Math for Checked {
     type Error = CableFailure;
 
-    fn inspect(
-        at: At, op: &'static str, value: f64, evidence: Evidence, positive: bool,
-    ) -> Result<f64, CableFailure> {
-        let cause = Cause::ArithmeticBreakdown;
-        if !value.is_finite() {
-            return Err(CableFailure::Nonfinite(Failure { at, op, cause, evidence }));
+    fn finite(value: f64) -> Result<f64, CableFailure> {
+        if value.is_finite() {
+            Ok(value)
+        } else {
+            Err(CableFailure::Nonfinite)
         }
-        if positive && value <= 0. {
-            return Err(reject(at, op, cause, evidence));
+    }
+
+    fn positive(value: f64) -> Result<f64, CableFailure> {
+        if Self::finite(value)? > 0. {
+            Ok(value)
+        } else {
+            Err(CableFailure::Uncertified)
         }
-        Ok(value)
     }
 }
 
@@ -290,7 +284,9 @@ trait LoadTarget<P: Math> {
 }
 
 impl LoadTarget<Legacy> for Cable {
-    fn line(&self) -> &Cable { self }
+    fn line(&self) -> &Cable {
+        self
+    }
 
     fn write_velocity(&mut self, j: usize, value: V) -> Result<(), Infallible> {
         self.v[j] = value;
@@ -299,7 +295,9 @@ impl LoadTarget<Legacy> for Cable {
 }
 
 impl LoadTarget<Checked> for qr::FinalLoop<'_, Cable> {
-    fn line(&self) -> &Cable { self.state() }
+    fn line(&self) -> &Cable {
+        self.state()
+    }
 
     fn write_velocity(&mut self, j: usize, value: V) -> Result<(), CableFailure> {
         self.store_velocity(j, value)
@@ -307,7 +305,11 @@ impl LoadTarget<Checked> for qr::FinalLoop<'_, Cable> {
 }
 
 fn initial_load(bending: V) -> Load {
-    Load { force: bending, clearance: f64::INFINITY, ..Load::default() }
+    Load {
+        force: bending,
+        clearance: f64::INFINITY,
+        ..Load::default()
+    }
 }
 
 fn crossing(c: &Config) -> Load {
@@ -319,75 +321,75 @@ fn crossing(c: &Config) -> Load {
     }
 }
 
-// Hull overlap has already been checked on the iterative path. The selected
-// path has no hull. Only the ordered interior velocity writes are mutable.
 fn finish_load<P: Math>(
-    target: &mut impl LoadTarget<P>, c: &Config, flow: V, dt: f64, mut out: Load,
+    target: &mut impl LoadTarget<P>,
+    c: &Config,
+    flow: V,
+    dt: f64,
+    mut out: Load,
 ) -> Result<(Load, V), P::Error> {
     let n = target.line().edges.len();
     let mut distributed = ZERO;
     for i in 0..n {
         let line = target.line();
-        let at = location(Stage::Load, Row::Span(i + 1));
         let e = line.edges[i];
-        let dt2 = P::mul(at, "dt squared", dt, dt)?;
-        let force = P::over(at, "span force", e.lambda, dt2)?;
-        let chord = P::difference(at, "chord", line.x[i + 1], line.x[i])?;
-        let ds = P::norm(at, dot_ops!("chord length"), chord)?;
+        let dt2 = P::mul(dt, dt)?;
+        let force = P::over(e.lambda, dt2)?;
+        let chord = P::difference(line.x[i + 1], line.x[i])?;
+        let ds = P::norm(chord)?;
         let unloaded = if i + 1 == n {
-            let extra = P::over(at, "end compliance length", c.ea, c.end_stiffness)?;
-            P::plus(at, "unloaded length", e.rest, extra)?
+            let extra = P::over(c.ea, c.end_stiffness)?;
+            P::plus(e.rest, extra)?
         } else {
             e.rest
         };
-        let extension = P::minus(at, "extension", ds, e.rest)?;
-        let strain = P::over(at, "strain", extension, unloaded)?;
+        let extension = P::minus(ds, e.rest)?;
+        let strain = P::over(extension, unloaded)?;
         out.strain = out.strain.max(strain);
         out.peak = out.peak.max(force);
         if i == 0 {
             out.anchor = force.max(0.);
         }
         if i + 1 == n {
-            let reaction = P::times(at, "end reaction", e.direction, -force)?;
+            let reaction = P::times(e.direction, -force)?;
             distributed = line.end_load::<P>(c, flow, dt)?;
-            let end = P::sum(at, "end force", reaction, distributed)?;
-            out.force = P::sum(at, "load force", out.force, end)?;
+            let end = P::sum(reaction, distributed)?;
+            out.force = P::sum(out.force, end)?;
         }
         if i > 0 {
-            let here = location(Stage::Velocity, Row::Node(i));
-            let delta = P::difference(here, "displacement", line.x[i], line.previous[i])?;
-            let inv = P::over(here, "inverse dt", 1., dt)?;
-            let value = P::times(here, "interior velocity", delta, inv)?;
+            let delta = P::difference(line.x[i], line.previous[i])?;
+            let inv = P::over(1., dt)?;
+            let value = P::times(delta, inv)?;
             target.write_velocity(i, value)?;
         }
     }
     Ok((out, distributed))
 }
 
-fn reserve<T>(op: &'static str, len: usize) -> Result<Vec<T>, CableFailure> {
+fn reserve<T>(len: usize) -> Result<Vec<T>, CableFailure> {
     let bytes = std::mem::size_of::<T>();
-    let failure = || reject(
-        location(Stage::Input, Row::Global), op, Cause::CapacityFailure,
-        Evidence::Size(len, bytes),
-    );
-    if len.checked_mul(bytes).map_or(true, |size| size > isize::MAX as usize) {
-        return Err(failure());
+    if len
+        .checked_mul(bytes)
+        .is_none_or(|size| size > isize::MAX as usize)
+    {
+        return Err(CableFailure::Uncertified);
     }
     let mut buffer = Vec::new();
-    buffer.try_reserve_exact(len).map_err(|_| failure())?;
+    buffer
+        .try_reserve_exact(len)
+        .map_err(|_| CableFailure::Uncertified)?;
     Ok(buffer)
 }
 
-fn copy_buffer<T: Copy>(op: &'static str, data: &[T]) -> Result<Vec<T>, CableFailure> {
-    let mut buffer = reserve(op, data.len())?;
+fn copy_buffer<T: Copy>(data: &[T]) -> Result<Vec<T>, CableFailure> {
+    let mut buffer = reserve(data.len())?;
     buffer.extend_from_slice(data);
     Ok(buffer)
 }
 
-fn fixed_value(at: At, op: &'static str, got: f64, expected: f64) -> Result<(), CableFailure> {
-    Checked::finite(at, op, got)?;
-    if got != expected {
-        return Err(reject(at, op, Cause::InvalidState, Evidence::Values(got, expected)));
+fn fixed_value(got: f64, expected: f64) -> Result<(), CableFailure> {
+    if Checked::finite(got)? != expected {
+        return Err(CableFailure::Uncertified);
     }
     Ok(())
 }
@@ -607,110 +609,96 @@ impl Cable {
     // attachment. Its velocity is imposed by Gazebo, so there is no drag solve.
     fn end_load<P: Math>(&self, c: &Config, flow: V, dt: f64) -> Result<V, P::Error> {
         let n = self.edges.len();
-        let at = location(Stage::Load, Row::Node(n));
-        let chord = P::difference(at, "end chord", self.x[n], self.x[n - 1])?;
-        let tangent = P::tangent(at, dot_ops!("end tangent"), chord)?;
-        let delta = P::difference(at, "end displacement", self.x[n], self.previous[n])?;
-        let inv = P::over(at, "inverse dt", 1., dt)?;
-        let velocity = P::times(at, "end velocity", delta, inv)?;
-        let relative = P::difference(at, "end relative flow", flow, velocity)?;
-        let along = P::inner(at, dot_ops!("end projection"), relative, tangent)?;
-        let axial = P::times(at, "end axial", tangent, along)?;
-        let normal = P::difference(at, "end normal", relative, axial)?;
+        let chord = P::difference(self.x[n], self.x[n - 1])?;
+        let tangent = P::tangent(chord)?;
+        let delta = P::difference(self.x[n], self.previous[n])?;
+        let inv = P::over(1., dt)?;
+        let velocity = P::times(delta, inv)?;
+        let relative = P::difference(flow, velocity)?;
+        let along = P::inner(relative, tangent)?;
+        let axial = P::times(tangent, along)?;
+        let normal = P::difference(relative, axial)?;
         let wet = self.water_level.map_or(1., |level| {
             wet_weight(self.previous[n][2], self.previous[n - 1][2], level)
         });
-        let half = P::mul(at, "half density", 0.5, c.density)?;
-        let width = P::mul(at, "density diameter", half, c.diameter)?;
-        let k = P::mul(at, "wet coefficient", width, wet)?;
-        let kn = P::mul(at, "normal coefficient", k, c.cd_normal)?;
-        let vn = P::norm(at, dot_ops!("normal speed"), normal)?;
-        let fnorm = P::times(at, "normal drag", normal, P::mul(at, "normal factor", kn, vn)?)?;
-        let kt = P::mul(at, "axial coefficient", k, c.cd_tangent)?;
-        let kt = P::mul(at, "axial circumference", kt, std::f64::consts::PI)?;
-        let vt = P::norm(at, dot_ops!("axial speed"), axial)?;
-        let ftan = P::times(at, "axial drag", axial, P::mul(at, "axial factor", kt, vt)?)?;
-        let mut f = P::sum(at, "combined drag", fnorm, ftan)?;
-        let full = P::mul(at, "displacement", c.density, c.displaced_area)?;
-        let displaced = P::mul(at, "wet displacement", full, wet)?;
-        let z = At { component: Some(2), ..at };
-        let excess = P::minus(z, "net mass", displaced, c.mass_per_m)?;
-        let gravity = P::mul(z, "net weight", excess, 9.81)?;
-        f[2] = P::plus(z, "vertical force", f[2], gravity)?;
-        let length = P::mul(at, "last half span", self.edges[n - 1].rest, 0.5)?;
-        P::times(at, "end distribution", f, length)
+        let half = P::mul(0.5, c.density)?;
+        let width = P::mul(half, c.diameter)?;
+        let k = P::mul(width, wet)?;
+        let kn = P::mul(k, c.cd_normal)?;
+        let vn = P::norm(normal)?;
+        let fnorm = P::times(normal, P::mul(kn, vn)?)?;
+        let kt = P::mul(k, c.cd_tangent)?;
+        let kt = P::mul(kt, std::f64::consts::PI)?;
+        let vt = P::norm(axial)?;
+        let ftan = P::times(axial, P::mul(kt, vt)?)?;
+        let mut f = P::sum(fnorm, ftan)?;
+        let full = P::mul(c.density, c.displaced_area)?;
+        let displaced = P::mul(full, wet)?;
+        let excess = P::minus(displaced, c.mass_per_m)?;
+        let gravity = P::mul(excess, 9.81)?;
+        f[2] = P::plus(f[2], gravity)?;
+        let length = P::mul(self.edges[n - 1].rest, 0.5)?;
+        P::times(f, length)
     }
 
     fn predict(&mut self, c: &Config, flow: V, dt: f64) -> V {
         infallible(self.predict_with::<Legacy>(c, flow, dt))
     }
 
-    fn predict_with<P: Math>(
-        &mut self, c: &Config, flow: V, dt: f64,
-    ) -> Result<V, P::Error> {
+    fn predict_with<P: Math>(&mut self, c: &Config, flow: V, dt: f64) -> Result<V, P::Error> {
         let n = self.edges.len();
         self.previous.clear();
         self.previous.extend_from_slice(&self.x);
         self.weights.resize(n + 1, 0.);
         self.weights[n] = 0.;
         for i in 1..n {
-            let at = location(Stage::Prepared, Row::Node(i));
-            let left = P::difference(at, "left chord", self.previous[i], self.previous[i - 1])?;
-            let right = P::difference(at, "right chord", self.previous[i + 1], self.previous[i])?;
-            let a = P::tangent(at, dot_ops!("left tangent"), left)?;
-            let b = P::tangent(at, dot_ops!("right tangent"), right)?;
-            let t = P::tangent(at, dot_ops!("tangent"), P::sum(at, "tangent sum", a, b)?)?;
-            let sum = P::plus(at, "adjacent rests", self.edges[i - 1].rest, self.edges[i].rest)?;
-            let ds = P::mul(at, "tributary length", 0.5, sum)?;
+            let left = P::difference(self.previous[i], self.previous[i - 1])?;
+            let right = P::difference(self.previous[i + 1], self.previous[i])?;
+            let a = P::tangent(left)?;
+            let b = P::tangent(right)?;
+            let t = P::tangent(P::sum(a, b)?)?;
+            let sum = P::plus(self.edges[i - 1].rest, self.edges[i].rest)?;
+            let ds = P::mul(0.5, sum)?;
             let wet = self.water_level.map_or(1., |level| {
                 let z = self.previous[i][2];
                 let left = wet_weight(z, self.previous[i - 1][2], level);
                 let right = wet_weight(z, self.previous[i + 1][2], level);
                 (left * self.edges[i - 1].rest + right * self.edges[i].rest) / (2. * ds)
             });
-            let full = P::mul(at, "displacement", c.density, c.displaced_area)?;
-            let displaced = P::mul(at, "wet displacement", full, wet)?;
-            let added = P::mul(at, "added mass", c.added_mass, displaced)?;
-            let mass = P::plus(at, "linear mass", c.mass_per_m, added)?;
-            let lumped = P::mul(at, "node mass", mass, ds)?;
-            let inverse = P::over(at, "inverse mass", 1., lumped)?;
-            self.weights[i] = P::positive(at, "weight", inverse)?;
-            let relative = P::difference(at, "relative flow", flow, self.v[i])?;
-            let along = P::inner(at, dot_ops!("projection"), relative, t)?;
-            let axial = P::times(at, "axial", t, along)?;
-            let normal = P::difference(at, "normal", relative, axial)?;
-            let half = P::mul(at, "half density", 0.5, c.density)?;
-            let width = P::mul(at, "density diameter", half, c.diameter)?;
-            let wet_width = P::mul(at, "wet coefficient", width, wet)?;
-            let impulse = P::mul(at, "drag impulse coefficient", wet_width, dt)?;
-            let k = P::over(at, "drag coefficient", impulse, mass)?;
+            let full = P::mul(c.density, c.displaced_area)?;
+            let displaced = P::mul(full, wet)?;
+            let added = P::mul(c.added_mass, displaced)?;
+            let mass = P::plus(c.mass_per_m, added)?;
+            let lumped = P::mul(mass, ds)?;
+            let inverse = P::over(1., lumped)?;
+            self.weights[i] = P::positive(inverse)?;
+            let relative = P::difference(flow, self.v[i])?;
+            let along = P::inner(relative, t)?;
+            let axial = P::times(t, along)?;
+            let normal = P::difference(relative, axial)?;
+            let half = P::mul(0.5, c.density)?;
+            let width = P::mul(half, c.diameter)?;
+            let wet_width = P::mul(width, wet)?;
+            let impulse = P::mul(wet_width, dt)?;
+            let k = P::over(impulse, mass)?;
             // Implicit damping in each direction prevents drag reversing velocity.
-            let drag = |w: V, cd: f64, speed: DotOps, names: [&'static str; 5]|
-                -> Result<V, P::Error> {
-                let [coefficient, damping, divisor, ratio, increment] = names;
-                let factor = P::mul(at, coefficient, k, cd)?;
-                let beta = P::mul(at, damping, factor, P::norm(at, speed, w)?)?;
-                let denominator = P::plus(at, divisor, 1., beta)?;
-                let fraction = P::over(at, ratio, beta, denominator)?;
-                P::times(at, increment, w, fraction)
+            let drag = |w: V, cd: f64| -> Result<V, P::Error> {
+                let factor = P::mul(k, cd)?;
+                let beta = P::mul(factor, P::norm(w)?)?;
+                let denominator = P::plus(1., beta)?;
+                let fraction = P::over(beta, denominator)?;
+                P::times(w, fraction)
             };
-            let dn = drag(normal, c.cd_normal, dot_ops!("normal speed"), [
-                "normal coefficient", "normal beta",
-                "normal denominator", "normal ratio", "normal drag",
-            ])?;
-            let ct = P::mul(at, "axial circumference", c.cd_tangent, std::f64::consts::PI)?;
-            let da = drag(axial, ct, dot_ops!("axial speed"), [
-                "axial coefficient", "axial beta",
-                "axial denominator", "axial ratio", "axial drag",
-            ])?;
-            let dv = P::sum(at, "drag increment", dn, da)?;
-            self.v[i] = P::sum(at, "drag velocity", self.v[i], dv)?;
-            let z = At { component: Some(2), ..at };
-            let excess = P::minus(z, "net mass", displaced, c.mass_per_m)?;
-            let gravity = P::mul(z, "net weight", excess, 9.81)?;
-            let impulse = P::mul(z, "weight impulse", gravity, dt)?;
-            let vz = P::over(z, "vertical increment", impulse, mass)?;
-            self.v[i][2] = P::plus(z, "vertical velocity", self.v[i][2], vz)?;
+            let dn = drag(normal, c.cd_normal)?;
+            let ct = P::mul(c.cd_tangent, std::f64::consts::PI)?;
+            let da = drag(axial, ct)?;
+            let dv = P::sum(dn, da)?;
+            self.v[i] = P::sum(self.v[i], dv)?;
+            let excess = P::minus(displaced, c.mass_per_m)?;
+            let gravity = P::mul(excess, 9.81)?;
+            let impulse = P::mul(gravity, dt)?;
+            let vz = P::over(impulse, mass)?;
+            self.v[i][2] = P::plus(self.v[i][2], vz)?;
         }
         let mut tip_force = ZERO;
         // Bending energy EI |t_right - t_left|^2 / (2 ds) at each interior vertex.
@@ -736,9 +724,8 @@ impl Cable {
             }
         }
         for i in 1..n {
-            let at = location(Stage::Prepared, Row::Node(i));
-            let delta = P::times(at, "predicted motion", self.v[i], dt)?;
-            self.x[i] = P::sum(at, "predicted position", self.x[i], delta)?;
+            let delta = P::times(self.v[i], dt)?;
+            self.x[i] = P::sum(self.x[i], delta)?;
         }
         Ok(tip_force)
     }
@@ -931,79 +918,70 @@ impl Cable {
 
     // Only after before_remesh has proved that all optional objects are absent.
     fn fixed_copy(&self, c: &Config, flow: V, end: V, dt: f64) -> Result<Self, CableFailure> {
-        let at = location(Stage::Input, Row::Global);
         let n = self.edges.len();
-        let nodes = n.checked_add(1).ok_or_else(|| {
-            reject(at, "nodes", Cause::CapacityFailure, Evidence::Size(n, 1))
-        })?;
+        let nodes = n.checked_add(1).ok_or(CableFailure::Uncertified)?;
         if n == 0 {
-            return Err(reject(at, "empty cable", Cause::InvalidState, Evidence::Size(0, 1)));
+            return Err(CableFailure::Uncertified);
         }
-        // Previous and weights are both empty on creation. After an accepted
-        // substep only their boundary invariants matter for the new preparation.
-        let old = if self.previous.is_empty() && self.weights.is_empty() { 0 } else { nodes };
-        for (op, got, want) in [
-            ("positions", self.x.len(), nodes),
-            ("velocities", self.v.len(), nodes),
-            ("old previous", self.previous.len(), old),
-            ("old weights", self.weights.len(), old),
+        let old = if self.previous.is_empty() && self.weights.is_empty() {
+            0
+        } else {
+            nodes
+        };
+        if self.x.len() != nodes
+            || self.v.len() != nodes
+            || self.previous.len() != old
+            || self.weights.len() != old
+        {
+            return Err(CableFailure::Uncertified);
+        }
+        Checked::vector(flow)?;
+        Checked::vector(end)?;
+        for value in [
+            dt,
+            c.diameter,
+            c.mass_per_m,
+            c.displaced_area,
+            c.density,
+            c.ea,
+            c.end_stiffness,
+            c.max_tension,
         ] {
-            if got != want {
-                return Err(reject(at, op, Cause::InvalidState, Evidence::Size(got, want)));
+            Checked::positive(value)?;
+        }
+        for value in [c.cd_normal, c.cd_tangent] {
+            if Checked::finite(value)? < 0. {
+                return Err(CableFailure::Uncertified);
             }
         }
-        Checked::vector(at, "flow", flow)?;
-        Checked::vector(location(Stage::Input, Row::Node(n)), "end", end)?;
-        for (op, value) in [
-            ("dt", dt), ("diameter", c.diameter), ("mass per length", c.mass_per_m),
-            ("area", c.displaced_area), ("density", c.density), ("ea", c.ea),
-            ("end stiffness", c.end_stiffness), ("limit", c.max_tension),
-        ] {
-            if Checked::finite(at, op, value)? <= 0. {
-                return Err(reject(at, op, Cause::InvalidState, Evidence::Values(value, 0.)));
-            }
-        }
-        for (op, value) in [("normal drag", c.cd_normal), ("axial drag", c.cd_tangent)] {
-            if Checked::finite(at, op, value)? < 0. {
-                return Err(reject(at, op, Cause::InvalidState, Evidence::Values(value, 0.)));
-            }
-        }
-        let guide = location(Stage::Input, Row::Node(0));
-        Checked::vector(guide, "anchor", c.anchor)?;
+        Checked::vector(c.anchor)?;
         for k in 0..3 {
-            let axis = At { component: Some(k), ..guide };
-            fixed_value(axis, "guide", self.x[0][k], c.anchor[k])?;
-            fixed_value(axis, "guide velocity", self.v[0][k], 0.)?;
+            fixed_value(self.x[0][k], c.anchor[k])?;
+            fixed_value(self.v[0][k], 0.)?;
             if old != 0 {
-                fixed_value(axis, "prior guide", self.previous[0][k], c.anchor[k])?;
+                fixed_value(self.previous[0][k], c.anchor[k])?;
             }
         }
         if old != 0 {
             for j in [0, n] {
-                let here = location(Stage::Input, Row::Node(j));
-                fixed_value(here, "old boundary weight", self.weights[j], 0.)?;
+                fixed_value(self.weights[j], 0.)?;
             }
         }
         for i in 0..n {
-            let span = location(Stage::Input, Row::Span(i + 1));
-            let rest = Checked::finite(span, "rest", self.edges[i].rest)?;
-            if rest <= 0. {
-                return Err(reject(span, "rest", Cause::InvalidState, Evidence::Values(rest, 0.)));
-            }
-            let node = location(Stage::Input, Row::Node(i + 1));
-            Checked::vector(node, "old position", self.x[i + 1])?;
-            Checked::vector(node, "old velocity", self.v[i + 1])?;
+            Checked::positive(self.edges[i].rest)?;
+            Checked::vector(self.x[i + 1])?;
+            Checked::vector(self.v[i + 1])?;
         }
         Ok(Self {
             mesh: None,
             hull: None,
             water_level: None,
             length: self.length,
-            x: copy_buffer("copy positions", &self.x)?,
-            v: copy_buffer("copy velocities", &self.v)?,
-            edges: copy_buffer("copy edges", &self.edges)?,
-            previous: reserve("reserve previous", nodes)?,
-            weights: reserve("reserve weights", nodes)?,
+            x: copy_buffer(&self.x)?,
+            v: copy_buffer(&self.v)?,
+            edges: copy_buffer(&self.edges)?,
+            previous: reserve(nodes)?,
+            weights: reserve(nodes)?,
         })
     }
 
@@ -1019,10 +997,9 @@ impl Cable {
     fn prescribe<P: Math>(&mut self, end: V, dt: f64) -> Result<(), P::Error> {
         let n = self.edges.len();
         self.x[n] = end;
-        let here = location(Stage::Prepared, Row::Node(n));
-        let delta = P::difference(here, "end displacement", end, self.previous[n])?;
-        let inv = P::over(here, "inverse dt", 1., dt)?;
-        self.v[n] = P::times(here, "imposed velocity", delta, inv)?;
+        let delta = P::difference(end, self.previous[n])?;
+        let inv = P::over(1., dt)?;
+        self.v[n] = P::times(delta, inv)?;
         for edge in &mut self.edges {
             edge.lambda = 0.;
         }
@@ -1053,7 +1030,7 @@ impl Cable {
             added_mass: c.added_mass,
             end_damping: c.end_damping,
         })? {
-            qr::Gate::BeforeRemesh(_reason) => {
+            qr::Gate::BeforeRemesh => {
                 return Ok(self.advance(c, flow, end, length, posts, dt));
             }
             qr::Gate::Fixed(grid) => grid,
@@ -1061,7 +1038,6 @@ impl Cable {
 
         let mut work = self.fixed_copy(c, flow, end, dt)?;
         if work.remesh_and_cross(length, c, posts) {
-            // A real crossing is a physical record. A fixed grid has no mesh.
             return Ok(crossing(c));
         }
         let bending = work.predict_with::<Checked>(c, flow, dt)?;
@@ -1078,9 +1054,13 @@ impl Cable {
             paid,
             bending,
         };
-        let prepared = qr::Prepared { original: &*self, work, step };
+        let prepared = qr::Prepared {
+            original: &*self,
+            work,
+            step,
+        };
         let (next, load) = match qr::propose(grid, prepared)? {
-            qr::Outcome::Outside(_reason, prepared) => {
+            qr::Outcome::Outside(prepared) => {
                 let qr::Prepared { mut work, step, .. } = prepared;
                 let load = work.iterate(c, flow, step.end, posts, step.dt, step.paid, step.bending);
                 (work, load)
