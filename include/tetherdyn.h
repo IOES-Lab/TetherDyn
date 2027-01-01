@@ -74,6 +74,8 @@ typedef double TetherQuat[4];
   bool tether_set_water_level(TetherCable * cable, double z);
 
   // Replace constant ea by count (strain, tension) points for a line of fixed length.
+  // Loading and unloading follow the same elastic curve. For cyclic loads,
+  // use stiffness measured under the same loading conditions.
   // Both arrays must rise strictly. From the implied origin, strain increments
   // must be >= 1e-6 and slopes must be in [1, 1e12] N. Last/first slope <= 1000.
   // In double precision each slope must be >= (1 - 1e-9) times the previous slope.
