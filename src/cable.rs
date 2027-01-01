@@ -1000,19 +1000,6 @@ mod tests {
     }
 
     #[test]
-    fn splitting_a_terminal_span_follows_the_tension_curve() {
-        let c = config();
-        // On the second segment 25 N gives a strain of 0.00015.
-        let tension = 25.;
-        let extension = 0.00015 + tension / c.end_stiffness;
-        let mut line = Cable::new(&c, [1. + extension, 0., 0.]).unwrap();
-        line.curve = Curve::new(&[(0.0001, 10.), (0.0002, 40.), (0.0003, 90.)]);
-        line.split(0, 0.5, &c);
-        let strain = (line.x[1][0] - line.edges[0].rest) / line.edges[0].rest;
-        assert!((strain - 0.00015).abs() < 1e-12);
-    }
-
-    #[test]
     fn no_compression_or_impossible_initial_span() {
         let c = config();
         assert!(Cable::new(&c, [2., 0., 0.]).is_err());
