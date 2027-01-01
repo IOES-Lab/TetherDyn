@@ -161,6 +161,41 @@ obstacles. Neither quantity identifies a knot. The warning helper compares
 absolute twist against a fraction of a positive stop limit. Check the step
 result for hard stops even when the warning is clear.
 
+## Choose the solver iterations
+
+`iterations` sets the minimum number of passes per substep. The solver
+checks the change in tension along the line and can make up to one extra
+pass per span plus 64 more passes. A long, slack line can take much longer
+to solve when it first tightens.
+
+With a tension curve, the solver also checks how far each linear estimate
+of strain is from the curve at the updated tension. It multiplies this gap
+by the slope of the last segment because the remaining strain can cross
+another knot. It uses the larger of this error in newtons and the tension
+change for both checks.
+
+Unless self-contact resolution is enabled, the solver checks for spans
+that still carry zero tension after a neighboring span stretches them.
+Before applying contact corrections, it estimates the load from each
+such span’s extension and compliance at zero tension. On the last span
+it includes the fitting compliance and damping. The damping term
+accounts for line paid out when the line has only one span.
+If the result exceeds the tension tolerance, the solver makes another
+pass when one remains. This check alone cannot trigger `solver_error`.
+
+If the last allowed pass still fails the convergence check and the peak
+is below `max_tension`, the solver compares the remaining margin with the
+largest error in newtons times the span count. If that product exceeds the
+margin, the step returns `solver_error` with zero duration. Otherwise the
+solver uses the last estimate, which can differ from the converged peak.
+
+After `solver_error`, discard the loads, reduce `substep` and recreate the
+line. Above `1/sqrt(3)`, `transverse_number` indicates that the time step
+is too large. The solver may return `solver_error` or an inaccurate peak
+tension. Even below that threshold, halve `substep` and repeat the same
+motion until the peak changes little. Check sensitivity to `spacing` near
+a tension limit.
+
 ## Model a line that crosses the water surface
 
 The solver assumes full immersion unless you specify a flat water surface.
@@ -249,17 +284,23 @@ in the torque field. With a zero interval, use only the stop reason.
 This covers rejected input, an interrupted mesh solve and calls after
 a stop. Destroy the handle before starting a new run.
 
-## Scope and provenance
+## Scope and POSIM integration
 
 The examples illustrate simulation behaviour. Calibrate the line and winch
 for the installation you study, and check convergence in space and time.
 A twist warning alone cannot establish clearance or diagnose entanglement.
 
-The solver was extracted from the
-[POSIM tether package](https://github.com/IOES-Lab/POSIM/tree/28491c8a38508bad4cfb8d2299315c98dbeebf42/gazebo/posim_gz_tether).
-The package at that revision contains the Gazebo adapter and its own copy
-of the solver. This repository uses the Cargo name `tetherdyn` and builds
-the standalone library directly. Pin a commit when reporting results.
+TetherDyn is a standalone Rust library. The Cargo package `tetherdyn` builds
+without ROS or Gazebo.
+
+POSIM's [`posim_gz_tether`](https://github.com/IOES-Lab/POSIM/tree/17b40403add98715110487ad4597e9e08bc364f2/gazebo/posim_gz_tether)
+package is an example of a downstream ROS 2 application for Gazebo.
+Its Gazebo plugin calls the TetherDyn C API.
+
+At the linked revision, POSIM pins TetherDyn as a Git submodule at
+`gazebo/posim_gz_tether/tetherdyn`.
+
+Pin the TetherDyn commit and report its hash with your results.
 
 ## License
 
