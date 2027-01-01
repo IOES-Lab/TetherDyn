@@ -75,7 +75,8 @@ typedef double TetherQuat[4];
 
   // Replace constant ea by count (strain, tension) points for a line of fixed length.
   // The origin is implied, the last slope continues and both arrays rise strictly.
-  // Set initial_length equal to max_length. Returns false and changes nothing if invalid.
+  // Set initial_length equal to max_length. Keep retrieve false to maintain fixed length.
+  // Returns false and changes nothing if invalid.
   bool tether_set_tension_curve(
     TetherCable * cable, const double * strain, const double * tension, size_t count);
 

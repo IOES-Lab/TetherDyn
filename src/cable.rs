@@ -616,9 +616,7 @@ impl Cable {
         true
     }
 
-    // Largest wave speed times step over span for transverse motion at the
-    // last step. Tension directions are explicit, so motion alternates
-    // between neighboring nodes when this exceeds 1/sqrt(3).
+    // Values above 1/sqrt(3) indicate a risk of alternating transverse motion.
     pub fn transverse_number(&self, dt: f64) -> f64 {
         (1..self.edges.len())
             .map(|i| {
