@@ -592,7 +592,8 @@ impl Cable {
         };
         let mut pairs = Vec::new();
         let minimum = c.iterations as usize;
-        for iteration in 0..minimum + n {
+        let maximum = minimum + n + 64;
+        for iteration in 0..maximum {
             let (peak, delta) = self.stretch(dt, c, paid);
             for post in posts {
                 self.contact(c, post);
@@ -619,7 +620,7 @@ impl Cable {
             if delta <= 1e-8 + 1e-6 * peak {
                 break;
             }
-            if iteration + 1 == minimum + n
+            if iteration + 1 == maximum
                 && peak < c.max_tension
                 && n as f64 * delta > c.max_tension - peak
             {
