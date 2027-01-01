@@ -103,6 +103,7 @@ pub struct System {
     tension: f64,
     stopped: Option<&'static str>,
     duration: f64,
+    transverse: f64,
 }
 fn label<const N: usize>(slot: &mut [u8; N], s: &str) {
     slot[..s.len()].copy_from_slice(s.as_bytes());
@@ -205,6 +206,37 @@ impl System {
         self.duration
     }
 
+    /// Replace constant `ea` by (strain, tension) points for a line of fixed length.
+    ///
+    /// The origin is implied and the last slope continues beyond the table. Strain and
+    /// tension must rise strictly. From the origin, strain increments must be at
+    /// least 1e-6 and slopes must be in `[1, 1e12]` N. The ratio of last to first
+    /// slope must not exceed 1000. In double precision each slope must be at
+    /// least (1 − 1e-9) times the previous slope.
+    /// Set `initial_length` equal to `max_length`.
+    /// A rejected curve leaves the line unchanged.
+    pub fn set_tension_curve(&mut self, points: &[(f64, f64)]) -> bool {
+        if self.config.initial_length != self.config.max_length {
+            return false;
+        }
+        if let Some(curve) = cable::Curve::new(points) {
+            self.cable.curve = Some(curve);
+            return true;
+        }
+        false
+    }
+
+    /// Maximum `dt * sqrt(T / (M * h))` over internal nodes and substeps in the
+    /// last call, or zero if there are no internal nodes. Use the larger adjacent
+    /// tension `T`, the shorter adjacent rest length `h` and the effective node
+    /// mass `M` including added mass.
+    ///
+    /// Values above `1/sqrt(3)` indicate a risk of alternating transverse motion.
+    /// This diagnostic alone does not trigger a stop.
+    pub fn transverse_number(&self) -> f64 {
+        self.transverse
+    }
+
     /// Copy world-space triangle triples. A rejected mesh leaves the previous mesh intact.
     pub fn set_mesh(&mut self, vertices: &[V]) -> bool {
         if let Some(mesh) = mesh::Mesh::new(vertices) {
@@ -271,6 +303,7 @@ impl System {
             tension: 0.,
             stopped: None,
             duration: 0.,
+            transverse: 0.,
         })
     }
 
@@ -281,6 +314,7 @@ impl System {
         out: &mut Output,
     ) -> Result<(), &'static str> {
         self.duration = 0.;
+        self.transverse = 0.;
         if let Some(reason) = self.stopped {
             return Err(reason);
         }
@@ -337,6 +371,7 @@ impl System {
                 .cable
                 .advance(c, input.flow, end, self.winch.length(), posts, dt);
             out.length = self.winch.length();
+            self.transverse = self.transverse.max(self.cable.transverse_number(dt));
             if !load.anchor.is_finite()
                 || !load.peak.is_finite()
                 || !load.strain.is_finite()
@@ -424,6 +459,41 @@ pub extern "C" fn tether_create(config: Config, initial: Input) -> *mut System {
 #[no_mangle]
 pub extern "C" fn tether_set_water_level(system: &mut System, z: f64) -> bool {
     system.set_water_level(z)
+}
+
+/// Return the last call's transverse step number. See [`System::transverse_number`].
+#[no_mangle]
+pub extern "C" fn tether_transverse_number(system: &System) -> f64 {
+    system.transverse_number()
+}
+
+/// Replace constant axial stiffness by strain and tension points. Invalid curves
+/// leave the line unchanged.
+///
+/// # Safety
+/// `strain` and `tension` must be null or point to `count` readable values each.
+#[no_mangle]
+pub unsafe extern "C" fn tether_set_tension_curve(
+    system: &mut System,
+    strain: *const f64,
+    tension: *const f64,
+    count: usize,
+) -> bool {
+    if strain.is_null() || tension.is_null() {
+        return false;
+    }
+    let (strain, tension) = unsafe {
+        (
+            std::slice::from_raw_parts(strain, count),
+            std::slice::from_raw_parts(tension, count),
+        )
+    };
+    let points: Vec<_> = strain
+        .iter()
+        .copied()
+        .zip(tension.iter().copied())
+        .collect();
+    system.set_tension_curve(&points)
 }
 
 /// Duration of the last load average in seconds. Zero means no valid average.

@@ -25,6 +25,7 @@ the mean guide tension in newtons over the final input interval of each sample.
 - [Compare two bending rigidities](#compare-two-slack-lines)
 - [Build and install the C interface](#install-the-c-interface)
 - [Set boundary conditions and interpret forces](#choose-the-boundary-conditions)
+- [Model a mooring line](#model-a-mooring-line-of-fixed-length)
 - [Check warning and stop events](#check-a-warning-and-a-stop)
 
 ## Use the solver in Rust
@@ -175,6 +176,42 @@ mass. The whole cable retains its weight and structural mass. The initial
 arc still uses fully submerged properties. Allow time for it to adjust.
 This approximation omits waves, air drag and water-entry impulses.
 The force at the attachment includes the reaction from the last bend.
+
+## Model a mooring line of fixed length
+
+The defaults describe a light winched tether. For a mooring line set
+`initial_length` equal to `max_length` and leave the retrieval flag false.
+Raise `max_tension` above the largest load you expect and set `end_stiffness`
+for the end fitting. For a line in air set `density` to the density of air.
+
+Synthetic ropes stiffen as they stretch. After creating the line, call
+`line.set_tension_curve(&points)` in Rust or
+`tether_set_tension_curve(line, strain, tension, count)` in C to replace the
+constant `ea`. Strain is the extension of the rope divided by its unloaded
+length and tension is in newtons. Both must be positive and rise strictly.
+Starting at the implied origin, strain increments must be at least 1e-6.
+Each slope (change in tension divided by change in strain) must be between
+1 and 1e12 N inclusive. The last slope divided by the first must not exceed
+1000. In double precision, each slope must be at least (1 − 1e-9) times
+the previous slope to allow for rounding.
+
+The last slope continues beyond the table. The curve excludes the end
+fitting and has no hysteresis or creep.
+An invalid curve leaves the previous setting in place and returns false
+from the setter.
+
+A taut line limits the substep. After each step read
+`line.transverse_number()` in Rust or `tether_transverse_number(line)` in C.
+For each internal node, use the larger adjacent tension `T`, the shorter
+adjacent rest length `h` and the effective node mass `M`, including added
+mass. The diagnostic is the maximum of `dt * sqrt(T / (M * h))` over those
+nodes and all substeps of duration `dt`. It is zero without internal nodes.
+On a uniform grid this reduces to `(dt / h) * sqrt(T / m)`, where `m` is
+the effective mass per unit length.
+
+Values above `1/sqrt(3)` (about 0.577) indicate a risk of alternating
+transverse motion. The diagnostic alone does not stop the simulation.
+Reduce `substep` or increase `spacing` to lower it.
 
 ## Check a warning and a stop
 

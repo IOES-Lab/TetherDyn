@@ -73,6 +73,22 @@ typedef double TetherQuat[4];
   // Optional flat water surface in world metres. Returns false for a nonfinite height.
   bool tether_set_water_level(TetherCable * cable, double z);
 
+  // Replace constant ea by count (strain, tension) points for a line of fixed length.
+  // Both arrays must rise strictly. From the implied origin, strain increments
+  // must be >= 1e-6 and slopes must be in [1, 1e12] N. Last/first slope <= 1000.
+  // In double precision each slope must be >= (1 - 1e-9) times the previous slope.
+  // The last slope continues past the table.
+  // Set initial_length equal to max_length. Keep retrieve false to maintain fixed length.
+  // Returns false and changes nothing if invalid.
+  bool tether_set_tension_curve(
+    TetherCable * cable, const double * strain, const double * tension, size_t count);
+
+  // Maximum dt * sqrt(T / (M * h)) over internal nodes and substeps, or zero
+  // without internal nodes. T is the larger adjacent tension, h the shorter
+  // adjacent rest length and M the effective node mass including added mass.
+  // Above 1/sqrt(3), alternating transverse motion is possible. No trip is issued.
+  double tether_transverse_number(const TetherCable * cable);
+
   // Seconds covered by load means on this call. Zero invalidates the loads.
   double tether_last_duration(const TetherCable * cable);
 
