@@ -212,17 +212,23 @@ in the torque field. With a zero interval, use only the stop reason.
 This covers rejected input, an interrupted mesh solve and calls after
 a stop. Destroy the handle before starting a new run.
 
-## Scope and provenance
+## Scope and POSIM integration
 
 The examples illustrate simulation behaviour. Calibrate the line and winch
 for the installation you study, and check convergence in space and time.
 A twist warning alone cannot establish clearance or diagnose entanglement.
 
-The solver was extracted from the
-[POSIM tether package](https://github.com/IOES-Lab/POSIM/tree/28491c8a38508bad4cfb8d2299315c98dbeebf42/gazebo/posim_gz_tether).
-The package at that revision contains the Gazebo adapter and its own copy
-of the solver. This repository uses the Cargo name `tetherdyn` and builds
-the standalone library directly. Pin a commit when reporting results.
+TetherDyn is a standalone Rust library. The Cargo package `tetherdyn` builds
+without ROS or Gazebo.
+
+POSIM's [`posim_gz_tether`](https://github.com/IOES-Lab/POSIM/tree/17b40403add98715110487ad4597e9e08bc364f2/gazebo/posim_gz_tether)
+package is an example of a downstream ROS 2 application for Gazebo.
+Its Gazebo plugin calls the TetherDyn C API.
+
+At the linked revision, POSIM pins TetherDyn as a Git submodule at
+`gazebo/posim_gz_tether/tetherdyn`.
+
+Pin the TetherDyn commit and report its hash with your results.
 
 ## License
 
